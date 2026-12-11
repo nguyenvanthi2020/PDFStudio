@@ -7,6 +7,7 @@ pyinstaller --noconfirm --clean --windowed ^
   --name PDFStudio ^
   --icon assets\app.ico ^
   --add-data "pdfstudio\assets;pdfstudio\assets" ^
+  --add-data "LICENSE;." ^
   --collect-all pdf2docx ^
   --collect-all fitz ^
   --collect-all pymupdf ^

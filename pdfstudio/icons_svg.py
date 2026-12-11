@@ -165,7 +165,7 @@ XMG_GREEN = "#166534"
 def _xmg_letters(x: float, y: float, h: float = 20, w: float = 6) -> str:
     k = h / 20
     b = y + h
-    cx, cy, r = x + 54 * k, y + 10 * k, 10 * k
+    cx, cy, r = x + 60 * k, y + 10 * k, 10 * k     # G cách M đúng bằng khoảng X–M (9)
     return (f'<path d="M{x} {y}L{x + 14 * k} {b}M{x + 14 * k} {y}L{x} {b} '
             f'M{x + 23 * k} {b}V{y}L{x + 32 * k} {y + 12 * k}L{x + 41 * k} {y}V{b} '
             f'M{cx + r * 0.707:.2f} {cy - r * 0.707:.2f}'

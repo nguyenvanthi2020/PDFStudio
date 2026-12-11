@@ -239,3 +239,12 @@ def test_brand_icons():
         data = (root / name).read_bytes()
         _, kind, count = struct.unpack("<HHH", data[:6])
         assert kind == 1 and count >= 8
+
+
+def test_license_bundled():
+    from pdfstudio import SOURCE_URL
+    from pdfstudio.resources import license_path
+
+    p = license_path()
+    assert p is not None and "GNU AFFERO GENERAL PUBLIC LICENSE" in p.read_text(encoding="utf-8")
+    assert SOURCE_URL.startswith("https://github.com/")

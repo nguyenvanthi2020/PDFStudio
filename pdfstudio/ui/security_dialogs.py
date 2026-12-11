@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QPushButton, QSlider, QSpinBox, QVBoxLayout,
                                QWidget)
 
-from .. import (APP_NAME, AUTHOR_EMAIL, AUTHOR_NAME, AUTHOR_ORG, FEATURES,
-                __version__)
+from .. import (APP_NAME, AUTHOR_EMAIL, AUTHOR_NAME, AUTHOR_ORG, FEATURES, LICENSE_NAME,
+                LICENSE_URL, SOURCE_URL, THIRD_PARTY, __version__)
 from ..core import security as sec
 from .icons import app_icon, icon
 
@@ -423,6 +423,31 @@ class AboutDialog(QDialog):
         v.addWidget(author)
         lay.addWidget(g)
 
+        g = QGroupBox("Giấy phép mã nguồn mở")
+        v = QVBoxLayout(g)
+        lic = QLabel(
+            f"{APP_NAME} là <b>phần mềm miễn phí, mã nguồn mở</b>, phát hành theo giấy phép "
+            f"<a href='{LICENSE_URL}'>{LICENSE_NAME}</a>. Bạn được tự do dùng (kể cả trong cơ quan, "
+            "doanh nghiệp), sao chép, sửa đổi và phân phối lại, với điều kiện bản phân phối lại "
+            "cũng công khai mã nguồn theo cùng giấy phép.<br>"
+            f"Mã nguồn: <a href='{SOURCE_URL}'>{SOURCE_URL.replace('https://', '')}</a><br>"
+            "<span style='color:#64748b'>Phần mềm được cung cấp \"nguyên trạng\", không kèm bất kỳ "
+            "bảo đảm nào (xem điều 15–16 của giấy phép).</span>")
+        lic.setWordWrap(True)
+        lic.setOpenExternalLinks(True)
+        lic.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        v.addWidget(lic)
+        btns = QHBoxLayout()
+        b_lic = QPushButton("Xem toàn văn giấy phép…")
+        b_lic.clicked.connect(lambda: LicenseDialog(self).exec())
+        b_3rd = QPushButton("Thư viện mã nguồn mở…")
+        b_3rd.clicked.connect(self._third_party)
+        btns.addWidget(b_lic)
+        btns.addWidget(b_3rd)
+        btns.addStretch()
+        v.addLayout(btns)
+        lay.addWidget(g)
+
         if extra:
             small = QLabel(f"<span style='color:#64748b;font-size:11px'>{extra}</span>")
             small.setWordWrap(True)
@@ -434,6 +459,42 @@ class AboutDialog(QDialog):
         b.clicked.connect(self.accept)
         row.addWidget(b)
         lay.addLayout(row)
+
+
+    def _third_party(self) -> None:
+        rows = "".join(f"<tr><td>{n}</td><td style='padding-left:16px'>{lc}</td></tr>"
+                       for n, lc in THIRD_PARTY)
+        QMessageBox.information(
+            self, "Thư viện mã nguồn mở",
+            f"<p>{APP_NAME} được xây dựng trên các thư viện mã nguồn mở sau:</p>"
+            f"<table>{rows}</table><p>Xin cảm ơn các tác giả và cộng đồng phát triển.</p>")
+
+
+class LicenseDialog(QDialog):
+    """Hiện toàn văn file LICENSE đóng gói kèm ứng dụng."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        from ..resources import license_path
+
+        self.setWindowTitle("Giấy phép – " + LICENSE_NAME)
+        self.resize(720, 640)
+        lay = QVBoxLayout(self)
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        path = license_path()
+        if path is not None:
+            text.setPlainText(path.read_text(encoding="utf-8", errors="replace"))
+            f = text.font()
+            f.setFamily("Consolas")
+            text.setFont(f)
+        else:
+            text.setPlainText(f"Không tìm thấy file LICENSE. Xem toàn văn tại:\n{LICENSE_URL}")
+        lay.addWidget(text)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.button(QDialogButtonBox.Close).setText("Đóng")
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
 
 
 # ------------------------------------------------- ứng dụng mặc định cho PDF
