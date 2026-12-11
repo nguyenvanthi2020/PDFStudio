@@ -1,0 +1,1522 @@
+"""Cửa sổ chính của PDF Studio."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pymupdf as fitz  # PyMuPDF
+from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt
+from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QKeySequence, QPixmap
+from PySide6.QtGui import QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QTabWidget,
+                               QWidget, QFileDialog, QInputDialog, QLabel,
+                               QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QSpinBox, QStackedLayout, QToolBar, QToolButton)
+
+from .. import APP_NAME
+from ..core import annotations as ann
+from ..core import convert, ocr, text_edit
+from ..core import to_pdf as tp
+from ..core import digital_sign as ds
+from ..core import security as sec
+from ..core import signatures as sig
+from ..core.signature_store import SignatureStore
+from ..core.compare import compare_pdfs
+from ..core.document import PasswordRequired, PdfDocument, merge_pdfs
+from ..recent import RecentFiles, menu_label
+from ..utils import chunk_pages, parse_page_ranges, parse_split_groups
+from .compare_window import CompareWindow
+from .dialogs import (CompareSetupDialog, ExportDialog, FindReplaceDialog,
+                      MergeDialog, NoteDialog, OcrDialog, SplitDialog,
+                      TextEditDialog)
+from .icons import app_icon, icon
+from .pdf_view import PdfView, Tool
+from .digital_sign_dialogs import DigitalSignDialog, VerifyResultDialog
+from .printing import print_document, print_preview
+from .security_dialogs import (AboutDialog, DefaultAppDialog, EncryptDialog,
+                               RedactSearchDialog,
+                               ScrubDialog, SecurityInfoDialog, WatermarkDialog)
+from .signature_dialogs import SignatureCreateDialog, SignatureManagerDialog
+from .start_page import StartPage
+from .thumbnails import ThumbnailPanel
+from .to_pdf_dialog import ConvertToPdfDialog
+from .workers import run_task
+
+PDF_FILTER = "PDF (*.pdf)"
+
+
+class DocumentTab(QWidget):
+    """Một thẻ = một tài liệu: dữ liệu PDF, khung xem và trạng thái tìm kiếm riêng."""
+
+    def __init__(self, on_signed_edit) -> None:
+        super().__init__()
+        self.pdf = PdfDocument()
+        self.pdf.on_first_signed_edit = on_signed_edit
+        self.view = PdfView(lambda: self.pdf.doc)
+        self.start = StartPage()
+        self._stack = QStackedLayout(self)
+        self._stack.setContentsMargins(0, 0, 0, 0)
+        self._stack.addWidget(self.start)
+        self._stack.addWidget(self.view)
+        self.search_hits: list[tuple[int, fitz.Rect]] = []
+        self.search_pos = -1
+        self.last_query: str | None = None
+
+    @property
+    def is_blank(self) -> bool:
+        return not self.pdf.is_open
+
+    def update_mode(self) -> None:
+        """Thẻ trống hiện trang bắt đầu; thẻ có tài liệu hiện khung xem."""
+        self._stack.setCurrentWidget(self.start if self.is_blank else self.view)
+
+    def title(self) -> str:
+        if not self.pdf.is_open:
+            return "Chưa mở tài liệu"
+        name = self.pdf.path.name if self.pdf.path else "Chưa đặt tên"
+        return name + (" •" if self.pdf.modified else "")
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.settings = QSettings("PDFStudio", "PDFStudio")
+        self._children: list[CompareWindow] = []
+        data_dir = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
+        self.sig_store = SignatureStore(Path(data_dir) / "signatures")
+        self._active_sig: str | None = None
+        self._pending_dsign: tuple[ds.SignerSpec, ds.SignOptions] | None = None
+        self.trust_dir = str(Path(data_dir) / "trusted_roots")
+        self.setWindowIcon(app_icon())
+        self.recent = RecentFiles(self._load_recent())
+        self._closed: list[str] = []          # tệp của các thẻ vừa đóng (Ctrl+Shift+T)
+
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.setElideMode(Qt.ElideMiddle)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.setCentralWidget(self.tabs)
+        self.thumbs = ThumbnailPanel(lambda: self.pdf.doc)
+        dock = QDockWidget("Trang", self)
+        dock.setObjectName("thumbs")
+        dock.setWidget(self.thumbs)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.thumb_dock = dock
+
+        self._build_actions()
+        self._build_menus()
+        self._build_toolbars()
+        self._wire()
+        self._new_tab()
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        QShortcut(QKeySequence("Ctrl+Tab"), self, activated=lambda: self._cycle_tab(1))
+        QShortcut(QKeySequence("Ctrl+Shift+Tab"), self, activated=lambda: self._cycle_tab(-1))
+
+        self.status_lock = QLabel()
+        self.statusBar().addPermanentWidget(self.status_lock)
+        self.status_page = QLabel()
+        self.status_zoom = QLabel()
+        self.statusBar().addPermanentWidget(self.status_page)
+        self.statusBar().addPermanentWidget(self.status_zoom)
+        self.setAcceptDrops(True)
+        self.resize(1280, 860)
+        geo = self.settings.value("geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        self._update_ui()
+
+    # ================================================================ hành động
+    def _act(self, text: str, slot, shortcut=None, tip: str | None = None,
+             checkable: bool = False, ico: str | None = None) -> QAction:
+        a = QAction(icon(ico), text, self) if ico else QAction(text, self)
+        if shortcut:
+            a.setShortcut(QKeySequence(shortcut))
+        tip = tip or text.rstrip("…")
+        if shortcut:
+            tip += f"  ({QKeySequence(shortcut).toString(QKeySequence.NativeText)})"
+        a.setStatusTip(tip)
+        a.setToolTip(tip)
+        a.setCheckable(checkable)
+        if slot is not None:
+            a.triggered.connect(slot)
+        return a
+
+    def _build_actions(self) -> None:
+        A = self._act
+        # Tệp
+        self.a_open = A("Mở…", self.open_dialog, QKeySequence.Open, ico="open")
+        self.a_save = A("Lưu", self.save, QKeySequence.Save, ico="save")
+        self.a_save_as = A("Lưu thành…", self.save_as, QKeySequence.SaveAs, ico="save_as")
+        self.a_close = A("Đóng thẻ tài liệu", self.close_document, "Ctrl+W", ico="close")
+        self.a_merge = A("Gộp nhiều PDF…", self.merge, ico="merge")
+        self.a_split = A("Tách PDF…", self.split, ico="split")
+        self.a_insert_pdf = A("Chèn PDF khác vào sau trang hiện tại…", self.insert_pdf, ico="insert_pdf")
+        self.a_print = A("In…", lambda: print_document(self, self.pdf, self.view.current_page()),
+                         QKeySequence.Print, ico="print")
+        self.a_preview = A("Xem trước khi in…", lambda: print_preview(self, self.pdf),
+                           ico="print_preview")
+        self.a_default_app = A("Đặt làm ứng dụng mặc định cho PDF…",
+                               lambda: DefaultAppDialog(self).exec(), ico="settings_app")
+        self.a_quit = A("Thoát", self.close, QKeySequence.Quit)
+        self.a_to_pdf = A("Tạo PDF từ tệp khác (Word, Excel, PowerPoint, ảnh…)…",
+                          lambda: self.create_pdf_from_files(), "Ctrl+Shift+N", ico="to_pdf")
+        self.a_reopen = A("Mở lại thẻ vừa đóng", self.reopen_closed, "Ctrl+Shift+T", ico="reopen")
+        self.a_recent_prune = A("Bỏ các tệp không còn tồn tại", self.recent_prune)
+        self.a_recent_clear = A("Xoá danh sách", self.recent_clear)
+        # Sửa
+        self.a_undo = A("Hoàn tác", self.undo, QKeySequence.Undo, ico="undo")
+        self.a_redo = A("Làm lại", self.redo, QKeySequence.Redo, ico="redo")
+        self.a_find = A("Tìm…", self.focus_search, QKeySequence.Find, ico="search")
+        self.a_replace = A("Tìm và thay thế…", self.find_replace, "Ctrl+H", ico="edit_text")
+        # Trang
+        self.a_rot_l = A("Xoay trái", lambda: self.rotate(-90), "Ctrl+L", ico="rotate_left")
+        self.a_rot_r = A("Xoay phải", lambda: self.rotate(90), "Ctrl+R", ico="rotate_right")
+        self.a_del_page = A("Xoá trang đã chọn", self.delete_pages, "Ctrl+Delete", ico="delete")
+        self.a_blank = A("Chèn trang trắng", self.insert_blank, ico="page_add")
+        self.a_dup = A("Nhân đôi trang", self.duplicate_page, ico="duplicate")
+        self.a_extract = A("Trích trang ra file mới…", self.extract_pages, ico="extract")
+        # Xem
+        self.a_zoom_in = A("Phóng to", lambda: self.view.set_zoom(self.view.zoom * 1.2),
+                           QKeySequence.ZoomIn, ico="zoom_in")
+        self.a_zoom_out = A("Thu nhỏ", lambda: self.view.set_zoom(self.view.zoom / 1.2),
+                            QKeySequence.ZoomOut, ico="zoom_out")
+        self.a_fit_w = A("Vừa chiều rộng", lambda: self.view.fit_width(), "Ctrl+2", ico="fit_width")
+        self.a_fit_p = A("Vừa trang", lambda: self.view.fit_page(), "Ctrl+1", ico="fit_page")
+        self.a_actual = A("Kích thước thật", lambda: self.view.set_zoom(1.0), "Ctrl+0")
+        # Công cụ
+        self.a_ocr = A("Nhận dạng chữ (OCR)…", self.run_ocr, ico="ocr")
+        self.a_compare = A("So sánh hai PDF…", self.compare, ico="compare")
+        # Chuyển đổi
+        self.a_word = A("Sang Word (.docx)…", lambda: self.export("word"), "Ctrl+Shift+W", ico="word")
+        self.a_excel = A("Sang Excel (.xlsx)…", lambda: self.export("excel"), "Ctrl+Shift+E", ico="excel")
+        self.a_images = A("Sang ảnh (PNG/JPG)…", lambda: self.export("images"), ico="image")
+        self.a_text = A("Sang văn bản (.txt)…", lambda: self.export("text"), ico="text_file")
+        self.a_help = A("Hướng dẫn sử dụng", self.show_help, QKeySequence.HelpContents, ico="help",
+                        tip="Mở tài liệu hướng dẫn sử dụng")
+        self.a_about = A("Giới thiệu", self.about, ico="info")
+        # Chữ ký
+        self.a_sig_new = A("Thêm chữ ký mới…", self.signature_new, ico="signature_add")
+        self.a_sig_manage = A("Quản lý chữ ký…", self.signature_manage, ico="signature_manage")
+        self.a_dsign = A("Ký số…", self.digital_sign, "Ctrl+Shift+S", ico="digital_sign",
+                         tip="Ký số bằng chứng thư (.pfx) hoặc USB token")
+        self.a_dverify = A("Kiểm tra chữ ký số…", self.verify_signatures, ico="verify")
+        # Bảo mật
+        self.a_encrypt = A("Đặt mật khẩu và quyền…", self.encrypt, "Ctrl+Shift+P", ico="lock")
+        self.a_decrypt = A("Gỡ bảo mật…", self.decrypt, ico="unlock")
+        self.a_watermark = A("Đóng dấu bản quyền (watermark)…", self.watermark, ico="watermark")
+        self.a_redact_find = A("Tìm và đánh dấu thông tin cần che…", self.redact_find, ico="redact_find")
+        self.a_redact_apply = A("Áp dụng che vĩnh viễn…", self.redact_apply, ico="redact_apply")
+        self.a_redact_clear = A("Bỏ mọi đánh dấu che", self.redact_clear)
+        self.a_scrub = A("Xoá thông tin ẩn…", self.scrub, ico="scrub")
+        self.a_secinfo = A("Thông tin bảo mật…", self.security_info, ico="shield_info")
+
+        # Công cụ thao tác trên trang – chỉ chọn một
+        self.tool_group = QActionGroup(self)
+        self.tool_actions: dict[Tool, QAction] = {}
+        for tool, text, key, ico, tip in (
+            (Tool.HAND, "Cuộn / di chuyển", "H", "hand", None),
+            (Tool.HIGHLIGHT, "Tô sáng", "Ctrl+Shift+H", "highlight", "Tô sáng: kéo chọn vùng chữ"),
+            (Tool.UNDERLINE, "Gạch chân", None, "underline", "Gạch chân: kéo chọn vùng chữ"),
+            (Tool.STRIKE, "Gạch ngang", None, "strike", "Gạch ngang: kéo chọn vùng chữ"),
+            (Tool.NOTE, "Ghi chú", None, "note", "Ghi chú: bấm vào vị trí cần ghi chú"),
+            (Tool.TEXT, "Thêm chữ", None, "text", "Thêm chữ: kéo khung (hoặc bấm) rồi nhập chữ"),
+            (Tool.RECT, "Khung", None, "rect", "Vẽ khung chữ nhật"),
+            (Tool.INK, "Vẽ tay", None, "ink", "Vẽ tay: vẽ nhiều nét, Enter (hoặc đổi công cụ) để ghi"),
+            (Tool.EDIT_TEXT, "Sửa chữ", "Ctrl+E", "edit_text", "Sửa chữ: bấm vào chữ cần sửa"),
+            (Tool.ERASE, "Xoá chú thích / chữ ký", None, "erase",
+             "Xoá: bấm vào chú thích hoặc chữ ký cần xoá"),
+            (Tool.SIGNATURE, "Đặt chữ ký", None, "signature",
+             "Bấm để đặt chữ ký, hoặc kéo khung để chọn kích thước (Esc: thôi)"),
+            (Tool.SIG_DELETE, "Xoá chữ ký trên trang", None, "signature_delete",
+             "Bấm vào chữ ký đã chèn để xoá"),
+            (Tool.DIGITAL_SIGN, "Đặt chữ ký số", None, "digital_sign",
+             "Bấm hoặc kéo khung để đặt chữ ký số (Esc: thôi)"),
+            (Tool.REDACT, "Đánh dấu vùng cần che", "Ctrl+Shift+R", "redact",
+             "Che thông tin: kéo khung quanh vùng cần che (chưa xoá ngay)"),
+        ):
+            a = A(text, None, key, tip=tip, checkable=True, ico=ico)
+            a.setData(tool)
+            self.tool_group.addAction(a)
+            self.tool_actions[tool] = a
+        self.tool_actions[Tool.HAND].setChecked(True)
+
+    def _build_signature_menu(self) -> QMenu:
+        """Menu chữ ký – danh sách được dựng lại mỗi lần mở để luôn cập nhật."""
+        m = QMenu("Chữ &ký", self)
+        m.aboutToShow.connect(lambda: self._fill_signature_menu(m))
+        return m
+
+    def _fill_signature_menu(self, m: QMenu) -> None:
+        m.clear()
+        sigs = self.sig_store.list()
+        head = m.addAction("Chèn chữ ký:")
+        head.setEnabled(False)
+        if not sigs:
+            a = m.addAction("   (chưa có – hãy thêm chữ ký mới)")
+            a.setEnabled(False)
+        for s in sigs:
+            thumb = QPixmap(str(s.path)).scaled(QSize(96, 32), Qt.KeepAspectRatio,
+                                                Qt.SmoothTransformation)
+            a = m.addAction(QIcon(thumb), s.name)
+            a.setEnabled(self.pdf.is_open)
+            a.triggered.connect(lambda _=False, sid=s.id: self.start_signature(sid))
+        m.addSeparator()
+        m.addAction(self.a_sig_new)
+        m.addAction(self.a_sig_manage)
+        m.addSeparator()
+        m.addAction(self.tool_actions[Tool.SIG_DELETE])
+        m.addSeparator()
+        m.addAction(self.a_dsign)
+        m.addAction(self.a_dverify)
+
+    def _build_menus(self) -> None:
+        mb = self.menuBar()
+        m = mb.addMenu("&Tệp")
+        m.addAction(self.a_open)
+        self.recent_menu = QMenu("Tệp mở &gần đây", self)
+        self.recent_menu.setIcon(icon("recent"))
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        m.addMenu(self.recent_menu)
+        m.addAction(self.a_reopen)
+        m.addAction(self.a_to_pdf)
+        m.addSeparator()
+        for a in (self.a_save, self.a_save_as, None, self.a_print, self.a_preview,
+                  None, self.a_merge, self.a_split, self.a_insert_pdf, None,
+                  self.a_default_app, None, self.a_close, self.a_quit):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Sửa")
+        for a in (self.a_undo, self.a_redo, None, self.a_find, self.a_replace):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("T&rang")
+        for a in (self.a_rot_l, self.a_rot_r, None, self.a_blank, self.a_dup,
+                  self.a_del_page, None, self.a_extract):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Chú thích")
+        for t, a in self.tool_actions.items():
+            if t not in (Tool.SIGNATURE, Tool.SIG_DELETE, Tool.DIGITAL_SIGN, Tool.REDACT):
+                m.addAction(a)
+        self.sig_menu = self._build_signature_menu()
+        mb.addMenu(self.sig_menu)
+        m = mb.addMenu("&Bảo mật")
+        for a in (self.a_encrypt, self.a_decrypt, self.a_watermark, None,
+                  self.tool_actions[Tool.REDACT],
+                  self.a_redact_find, self.a_redact_apply, self.a_redact_clear, None,
+                  self.a_scrub, self.a_secinfo):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Xem")
+        for a in (self.a_zoom_in, self.a_zoom_out, self.a_actual, self.a_fit_w, self.a_fit_p):
+            m.addAction(a)
+        m.addAction(self.thumb_dock.toggleViewAction())
+        m = mb.addMenu("C&huyển đổi")
+        m.addAction(self.a_to_pdf)
+        m.addSeparator()
+        for a in (self.a_word, self.a_excel, self.a_images, self.a_text):
+            m.addAction(a)
+        m = mb.addMenu("Côn&g cụ")
+        m.addAction(self.a_ocr)
+        m.addAction(self.a_compare)
+        m = mb.addMenu("Trợ &giúp")
+        m.addAction(self.a_help)
+        m.addSeparator()
+        m.addAction(self.a_about)
+
+    def _build_toolbars(self) -> None:
+        tb = QToolBar("Chính", self)
+        tb.setObjectName("main")
+        tb.setIconSize(QSize(22, 22))
+        self.addToolBar(tb)
+        for a in (self.a_open, self.a_save, self.a_print, None, self.a_undo, self.a_redo, None,
+                  self.a_zoom_out, self.a_zoom_in, self.a_fit_w, self.a_fit_p, None):
+            tb.addSeparator() if a is None else tb.addAction(a)
+        self.page_box = QSpinBox()
+        self.page_box.setMinimum(1)
+        self.page_box.setKeyboardTracking(False)
+        self.page_box.valueChanged.connect(lambda v: self.view.go_to_page(v - 1))
+        tb.addWidget(QLabel(" Trang "))
+        tb.addWidget(self.page_box)
+        self.page_total = QLabel(" / 0 ")
+        tb.addWidget(self.page_total)
+        tb.addSeparator()
+
+        # Nhóm chức năng chính hiển thị cả chữ cho dễ tìm
+        for a, label in ((self.a_to_pdf, "Tạo PDF"), (self.a_word, "Word"), (self.a_excel, "Excel"),
+                         (self.a_ocr, "OCR"), (self.a_compare, "So sánh")):
+            btn = QToolButton()
+            btn.setDefaultAction(a)
+            btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            btn.setText(label)
+            a.changed.connect(lambda b=btn, t=label: b.setText(t))  # giữ nhãn ngắn
+            tb.addWidget(btn)
+        sig_btn = QToolButton()
+        sig_btn.setIcon(icon("signature"))
+        sig_btn.setText("Chữ ký")
+        sig_btn.setToolTip("Chèn / thêm / quản lý chữ ký")
+        sig_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        sig_btn.setPopupMode(QToolButton.InstantPopup)
+        sig_btn.setMenu(self.sig_menu)
+        tb.addWidget(sig_btn)
+        ds_btn = QToolButton()
+        ds_btn.setDefaultAction(self.a_dsign)
+        ds_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        ds_btn.setText("Ký số")
+        self.a_dsign.changed.connect(lambda b=ds_btn: b.setText("Ký số"))
+        tb.addWidget(ds_btn)
+        tb.addSeparator()
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText("Tìm trong tài liệu… (Enter: kết quả tiếp)")
+        self.search_box.addAction(icon("search"), QLineEdit.LeadingPosition)
+        self.search_box.setClearButtonEnabled(True)
+        self.search_box.setMaximumWidth(280)
+        self.search_box.returnPressed.connect(self.search_next)
+        tb.addWidget(self.search_box)
+
+        self.addToolBarBreak()
+        tools = QToolBar("Công cụ", self)
+        tools.setObjectName("tools")
+        tools.setIconSize(QSize(22, 22))
+        self.addToolBar(tools)
+        for t, a in self.tool_actions.items():
+            if t not in (Tool.SIGNATURE, Tool.DIGITAL_SIGN):
+                tools.addAction(a)
+            if t == Tool.ERASE:
+                tools.addSeparator()
+        tools.addSeparator()
+        for a in (self.a_rot_l, self.a_rot_r, self.a_blank, self.a_del_page):
+            tools.addAction(a)
+
+    def _wire(self) -> None:
+        self.tool_group.triggered.connect(self._on_tool_chosen)
+        self.thumbs.pageActivated.connect(lambda p: self.view.go_to_page(p))
+        self.thumbs.pageMoved.connect(self._on_page_moved)
+
+    # ================================================================== thẻ
+    @property
+    def tab(self) -> DocumentTab:
+        return self.tabs.currentWidget()
+
+    @property
+    def pdf(self) -> PdfDocument:
+        return self.tab.pdf
+
+    @property
+    def view(self) -> PdfView:
+        return self.tab.view
+
+    def _new_tab(self) -> DocumentTab:
+        tab = DocumentTab(self._warn_signed_edit)
+        v = tab.view
+        v.rectDrawn.connect(self._on_rect)
+        v.pointClicked.connect(self._on_click)
+        v.inkDrawn.connect(self._on_ink)
+        v.toolCancelled.connect(lambda: self.set_tool(Tool.HAND))
+        v.currentPageChanged.connect(self._on_page_changed)
+        v.zoomChanged.connect(lambda z: self.status_zoom.setText(f" {z:.0%} "))
+        st = tab.start
+        st.openRequested.connect(self.open_dialog)
+        st.createRequested.connect(lambda: self.create_pdf_from_files())
+        st.fileChosen.connect(self.open_recent)
+        st.removeRequested.connect(lambda p: (self.recent.remove(p), self._recent_changed()))
+        st.clearRequested.connect(self.recent_clear)
+        st.set_recent(self.recent.items)
+        tab.update_mode()
+        self.tabs.addTab(tab, icon("open"), tab.title())
+        return tab
+
+    def _tab_for_path(self, path: str) -> int:
+        target = Path(path).resolve()
+        for i in range(self.tabs.count()):
+            t = self.tabs.widget(i)
+            if t.pdf.path is not None and t.pdf.path.resolve() == target:
+                return i
+        return -1
+
+    def _on_tab_changed(self, _i: int) -> None:
+        if self.tabs.count() == 0:
+            return
+        checked = self.tool_group.checkedAction()
+        tool = checked.data() if checked else Tool.HAND
+        if tool in (Tool.SIGNATURE, Tool.DIGITAL_SIGN):
+            tool = Tool.HAND
+            self.tool_actions[Tool.HAND].setChecked(True)
+        self.view.set_tool(tool)
+        self.thumbs.rebuild()
+        self._update_ui()
+        self._on_page_changed(self.view.current_page())
+
+    def _cycle_tab(self, step: int) -> None:
+        n = self.tabs.count()
+        if n > 1:
+            self.tabs.setCurrentIndex((self.tabs.currentIndex() + step) % n)
+
+    def close_tab(self, index: int) -> bool:
+        """Đóng một thẻ (hỏi lưu nếu cần). Luôn giữ lại ít nhất một thẻ trống."""
+        self.tabs.setCurrentIndex(index)
+        if not self._maybe_save():
+            return False
+        tab = self.tabs.widget(index)
+        if tab.pdf.path is not None and Path(tab.pdf.path).is_file():
+            self._closed.append(str(tab.pdf.path))
+            del self._closed[:-20]
+        tab.pdf.close()
+        if self.tabs.count() > 1:
+            self.tabs.removeTab(index)
+            tab.deleteLater()
+        else:
+            tab.view.reload(keep_position=False)
+            self.thumbs.rebuild()
+        self._update_ui()
+        return True
+
+    # ======================================================= tệp gần đây
+    def _load_recent(self) -> list[str]:
+        v = self.settings.value("recent_files", [])
+        if isinstance(v, str):          # QSettings trả về chuỗi khi danh sách chỉ có 1 mục
+            v = [v] if v else []
+        return [str(x) for x in (v or [])]
+
+    def _recent_changed(self) -> None:
+        self.settings.setValue("recent_files", self.recent.items)
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).start.set_recent(self.recent.items)
+
+    def _remember(self, path: str) -> None:
+        self.recent.add(str(path))
+        self._recent_changed()
+
+    def _fill_recent_menu(self) -> None:
+        m = self.recent_menu
+        m.clear()
+        items = self.recent.items
+        if not items:
+            a = m.addAction("(chưa có)")
+            a.setEnabled(False)
+        for i, p in enumerate(items, 1):
+            a = m.addAction(menu_label(i, p))
+            a.setToolTip(p)
+            a.setStatusTip(p)
+            if not Path(p).is_file():
+                a.setText(a.text() + "   (không còn tồn tại)")
+            a.triggered.connect(lambda _=False, path=p: self.open_recent(path))
+        m.addSeparator()
+        m.addAction(self.a_recent_prune)
+        m.addAction(self.a_recent_clear)
+        self.a_recent_prune.setEnabled(bool(items))
+        self.a_recent_clear.setEnabled(bool(items))
+
+    def open_recent(self, path: str) -> None:
+        if not Path(path).is_file():
+            r = QMessageBox.question(
+                self, "Không tìm thấy tệp",
+                f"Không tìm thấy tệp:\n{path}\n\nCó thể tệp đã bị xoá, đổi tên hoặc nằm trên "
+                "ổ đĩa/USB đang không kết nối.\n\nXoá tệp này khỏi danh sách?")
+            if r == QMessageBox.Yes:
+                self.recent.remove(path)
+                self._recent_changed()
+            return
+        self.open_file(path)
+
+    def recent_prune(self) -> None:
+        gone = self.recent.prune_missing()
+        self._recent_changed()
+        self.statusBar().showMessage(f"Đã bỏ {len(gone)} tệp không còn tồn tại.", 4000)
+
+    def recent_clear(self) -> None:
+        if not len(self.recent):
+            return
+        if QMessageBox.question(self, "Tệp mở gần đây",
+                                "Xoá toàn bộ danh sách tệp mở gần đây?\n(Không xoá tệp trên máy.)"
+                                ) == QMessageBox.Yes:
+            self.recent.clear()
+            self._recent_changed()
+
+    def reopen_closed(self) -> None:
+        while self._closed:
+            p = self._closed.pop()
+            if Path(p).is_file():
+                self.open_file(p)
+                break
+        self._update_ui()
+
+    # ======================================================= tạo PDF từ tệp khác
+    def create_pdf_from_files(self, files: list[str] | None = None) -> None:
+        dlg = ConvertToPdfDialog(files, self)
+        if not dlg.exec() or dlg.options is None:
+            return
+        open_after = dlg.open_after
+        sources = dlg.files()
+
+        def done(res: tp.ConvertResult) -> None:
+            if res.errors:
+                lines = "\n".join(f"• {Path(f).name}: {msg}" for f, msg in res.errors[:12])
+                more = f"\n… và {len(res.errors) - 12} tệp khác" if len(res.errors) > 12 else ""
+                (QMessageBox.warning if res.outputs else QMessageBox.critical)(
+                    self, "Tạo PDF",
+                    (f"Đã tạo {len(res.outputs)} tệp PDF. " if res.outputs else "") +
+                    f"Không chuyển được {len(res.errors)} tệp:\n\n{lines}{more}")
+            if not res.outputs:
+                return
+            if open_after:
+                for out in res.outputs[:20]:
+                    self.open_file(out)
+                if len(res.outputs) > 20:
+                    self.statusBar().showMessage(
+                        f"Đã tạo {len(res.outputs)} tệp; mở 20 tệp đầu.", 8000)
+            else:
+                for out in res.outputs:
+                    self._remember(out)
+                folder = str(Path(res.outputs[0]).parent)
+                self.statusBar().showMessage(
+                    f"Đã tạo {len(res.outputs)} tệp PDF trong {folder}", 8000)
+            if not res.errors and not open_after:
+                QMessageBox.information(self, "Tạo PDF",
+                                        f"Đã tạo {len(res.outputs)} tệp PDF:\n" +
+                                        "\n".join(res.outputs[:10]))
+
+        run_task(self, "Tạo PDF", tp.convert_to_pdf, done,
+                 lambda m: self._error(f"Không tạo được PDF:\n{m}"),
+                 files=sources, options=dlg.options)
+
+    def open_files(self, paths: list[str]) -> None:
+        """Mở nhiều file, mỗi file một thẻ (dùng khi nhấp đúp file PDF, kéo thả…)."""
+        for p in paths:
+            if p and Path(p).is_file():
+                self.open_file(p)
+        self.bring_to_front()
+
+    def bring_to_front(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tool_chosen(self, a: QAction) -> None:
+        tool = a.data()
+        if tool == Tool.DIGITAL_SIGN and self._pending_dsign is None:
+            self.set_tool(Tool.HAND)
+            self.digital_sign()
+            return
+        if tool == Tool.SIGNATURE and not self._active_sig:
+            # bấm nút "Đặt chữ ký" mà chưa chọn chữ ký → mở thư viện
+            self.set_tool(Tool.HAND)
+            self.signature_manage()
+            return
+        self.view.set_tool(tool)
+        self.view.setFocus()
+
+    def set_tool(self, tool: Tool) -> None:
+        self.tool_actions[tool].setChecked(True)
+        self.view.set_tool(tool)
+        if tool not in (Tool.SIGNATURE, Tool.DIGITAL_SIGN):
+            self.view.set_stamp_preview(None)
+        if tool != Tool.DIGITAL_SIGN and self._pending_dsign is not None:
+            self._pending_dsign[0].password = ""     # xoá mật khẩu/PIN khỏi bộ nhớ
+            self._pending_dsign = None
+
+    # ============================================================ trạng thái
+    def _update_ui(self) -> None:
+        has = self.pdf.is_open
+        for a in (self.a_save, self.a_save_as, self.a_close, self.a_split, self.a_insert_pdf,
+                  self.a_find, self.a_replace, self.a_rot_l, self.a_rot_r, self.a_del_page,
+                  self.a_blank, self.a_dup, self.a_extract, self.a_word, self.a_excel,
+                  self.a_images, self.a_text, self.a_ocr, self.a_zoom_in, self.a_zoom_out,
+                  self.a_fit_w, self.a_fit_p, self.a_actual, self.a_dsign, self.a_dverify,
+                  *self.tool_actions.values()):
+            a.setEnabled(has)
+        for a in (self.a_encrypt, self.a_decrypt, self.a_redact_find, self.a_redact_apply,
+                  self.a_redact_clear, self.a_scrub, self.a_secinfo, self.a_watermark,
+                  self.a_print, self.a_preview):
+            a.setEnabled(has)
+        self.a_reopen.setEnabled(bool(self._closed))
+        self.a_undo.setEnabled(has and self.pdf.can_undo())
+        self.a_redo.setEnabled(has and self.pdf.can_redo())
+        if has:
+            self._apply_permissions()
+        self.status_lock.setText(
+            "" if not (has and self.pdf.encrypted) else
+            (" 🔒 Đã mã hoá " if self.pdf.owner_access else " 🔒 Đã mã hoá · quyền bị giới hạn "))
+        n = self.pdf.page_count
+        self.page_box.blockSignals(True)
+        self.page_box.setMaximum(max(1, n))
+        self.page_box.blockSignals(False)
+        self.page_total.setText(f" / {n} ")
+        for i in range(self.tabs.count()):
+            t = self.tabs.widget(i)
+            t.update_mode()
+            self.tabs.setTabText(i, t.title())
+            self.tabs.setTabToolTip(i, str(t.pdf.path) if t.pdf.path else "")
+        self.setWindowTitle(f"{self.tab.title()} – {APP_NAME}" if has else APP_NAME)
+        self.status_zoom.setText(f" {self.view.zoom:.0%} ")
+
+    def _apply_permissions(self) -> None:
+        """Tôn trọng quyền tác giả đặt cho file (khi chưa nhập mật khẩu chủ)."""
+        P = self.pdf.permitted
+        modify = P(fitz.PDF_PERM_MODIFY)
+        annotate = P(fitz.PDF_PERM_ANNOTATE) or modify
+        assemble = P(fitz.PDF_PERM_ASSEMBLE) or modify
+        copy = P(fitz.PDF_PERM_COPY)
+        form = P(fitz.PDF_PERM_FORM) or modify
+        tip = " (bị tác giả giới hạn – Bảo mật ▸ Gỡ bảo mật để nhập mật khẩu chủ)"
+        rules = [
+            (annotate, [self.tool_actions[t] for t in (Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKE,
+                                                      Tool.NOTE, Tool.RECT, Tool.INK, Tool.ERASE)]),
+            (modify, [self.tool_actions[t] for t in (Tool.TEXT, Tool.EDIT_TEXT, Tool.SIGNATURE,
+                                                    Tool.SIG_DELETE, Tool.REDACT)]
+                    + [self.a_replace, self.a_redact_find, self.a_redact_apply, self.a_scrub,
+                       self.a_watermark]),
+            (P(fitz.PDF_PERM_PRINT), [self.a_print, self.a_preview]),
+            (assemble, [self.a_rot_l, self.a_rot_r, self.a_del_page, self.a_blank, self.a_dup,
+                        self.a_insert_pdf]),
+            (copy, [self.a_word, self.a_excel, self.a_images, self.a_text, self.a_extract,
+                    self.a_split, self.a_ocr]),
+            (form, [self.a_dsign, self.tool_actions[Tool.DIGITAL_SIGN]]),
+        ]
+        for ok, acts in rules:
+            for a in acts:
+                if not ok:
+                    a.setEnabled(False)
+                base = a.toolTip().split(" (bị tác giả")[0]
+                a.setToolTip(base if ok else base + tip)
+        self.thumbs.setDragDropMode(
+            QAbstractItemView.InternalMove if assemble else QAbstractItemView.NoDragDrop)
+        if not annotate and self.view.tool != Tool.HAND:
+            self.set_tool(Tool.HAND)
+
+    def _on_page_changed(self, p: int) -> None:
+        self.page_box.blockSignals(True)
+        self.page_box.setValue(p + 1)
+        self.page_box.blockSignals(False)
+        self.status_page.setText(f" Trang {p + 1}/{self.pdf.page_count} ")
+        self.thumbs.set_current(p)
+
+    def _after_structure_change(self) -> None:
+        self.view.reload()
+        self.thumbs.rebuild()
+        self._update_ui()
+
+    def _after_page_change(self, index: int) -> None:
+        self.view.refresh_page(index)
+        self.thumbs.refresh_page(index)
+        self._update_ui()
+
+    def _error(self, msg: str, title: str = "Lỗi") -> None:
+        QMessageBox.critical(self, title, msg)
+
+    def _require_doc(self) -> bool:
+        return self.pdf.is_open
+
+    # ================================================================ tệp
+    def open_dialog(self) -> None:
+        start = self.settings.value("last_dir", "")
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Mở PDF", start,
+            PDF_FILTER + ";;Tệp khác để tạo PDF (Word, Excel, ảnh…) (" +
+            " ".join(f"*{e}" for e in sorted(tp.SUPPORTED_EXT - tp.PDF_EXT)) + ")")
+        others = [f for f in files if not f.lower().endswith(".pdf")]
+        for f in files:
+            if f.lower().endswith(".pdf"):
+                self.open_file(f)
+        if others:
+            self.create_pdf_from_files(others)
+
+    def open_file(self, path: str, reload: bool = False) -> None:
+        """Mở file trong thẻ mới (hoặc thẻ trống hiện tại). File đã mở → chuyển tới thẻ đó.
+
+        reload=True: nạp lại file vào thẻ đang mở nó (vd sau khi ký số ghi đè).
+        """
+        existing = self._tab_for_path(path)
+        if existing >= 0 and not reload:
+            self.tabs.setCurrentIndex(existing)
+            return
+        created = None
+        if existing >= 0:
+            self.tabs.setCurrentIndex(existing)
+        elif not self.tab.is_blank:
+            created = self._new_tab()
+            self.tabs.setCurrentWidget(created)
+        password = None
+        while True:
+            try:
+                self.pdf.open(path, password)
+                break
+            except PasswordRequired:
+                password, ok = QInputDialog.getText(
+                    self, "Mật khẩu", f"{Path(path).name} được bảo vệ. Nhập mật khẩu:",
+                    QLineEdit.Password)
+                if not ok:
+                    self._discard_tab(created)
+                    return
+            except Exception as e:  # noqa: BLE001
+                self._discard_tab(created)
+                self._error(f"Không mở được file:\n{e}")
+                return
+        self.settings.setValue("last_dir", str(Path(path).parent))
+        self._remember(path)
+        self.tab.search_hits, self.tab.last_query = [], None
+        self.view.zoom = 1.25
+        self.view.reload(keep_position=False)
+        self.thumbs.rebuild()
+        self._update_ui()
+        self._on_page_changed(0)
+        if self.pdf.signed:
+            self.statusBar().showMessage(
+                "Tài liệu có chữ ký số – xem tại Chữ ký ▸ Kiểm tra chữ ký số. "
+                "Chỉnh sửa sẽ làm chữ ký mất hiệu lực.", 10000)
+        else:
+            self.statusBar().showMessage(f"Đã mở {path}", 4000)
+
+    def save(self) -> bool:
+        if not self.pdf.is_open:
+            return False
+        if self.pdf.path is None:
+            return self.save_as()
+        try:
+            self.pdf.save()
+        except Exception as e:  # noqa: BLE001
+            self._error(f"Không lưu được:\n{e}")
+            return False
+        self._update_ui()
+        self.statusBar().showMessage("Đã lưu", 3000)
+        return True
+
+    def save_as(self) -> bool:
+        if not self.pdf.is_open:
+            return False
+        default = str(self.pdf.path) if self.pdf.path else "tai_lieu.pdf"
+        f, _ = QFileDialog.getSaveFileName(self, "Lưu thành", default, PDF_FILTER)
+        if not f:
+            return False
+        try:
+            self.pdf.save(f)
+        except Exception as e:  # noqa: BLE001
+            self._error(f"Không lưu được:\n{e}")
+            return False
+        self._remember(f)
+        self._update_ui()
+        return True
+
+    def _maybe_save(self) -> bool:
+        if not (self.pdf.is_open and self.pdf.modified):
+            return True
+        r = QMessageBox.question(
+            self, "Chưa lưu", "Tài liệu có thay đổi chưa lưu. Lưu lại?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        if r == QMessageBox.Save:
+            return self.save()
+        return r == QMessageBox.Discard
+
+    def _discard_tab(self, tab: DocumentTab | None) -> None:
+        if tab is not None and self.tabs.count() > 1:
+            self.tabs.removeTab(self.tabs.indexOf(tab))
+            tab.deleteLater()
+
+    def close_document(self) -> None:
+        self.close_tab(self.tabs.currentIndex())
+
+    def closeEvent(self, e) -> None:
+        for i in range(self.tabs.count()):
+            self.tabs.setCurrentIndex(i)
+            if not self._maybe_save():
+                e.ignore()
+                return
+        self.settings.setValue("geometry", self.saveGeometry())
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).pdf.close()
+        e.accept()
+
+    def dragEnterEvent(self, e) -> None:
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e) -> None:
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        pdfs = [p for p in paths if p.lower().endswith(".pdf")]
+        others = [p for p in paths if not p.lower().endswith(".pdf") and tp.classify(p)]
+        if pdfs:
+            self.open_files(pdfs)
+        if others:      # Word, Excel, ảnh… → hộp thoại tạo PDF
+            self.create_pdf_from_files(others)
+
+    # ============================================================ hoàn tác
+    def undo(self) -> None:
+        if self.pdf.undo():
+            self._after_structure_change()
+
+    def redo(self) -> None:
+        if self.pdf.redo():
+            self._after_structure_change()
+
+    # =============================================================== trang
+    def _selected(self) -> list[int]:
+        sel = self.thumbs.selected_pages()
+        return sel or [self.view.current_page()]
+
+    def rotate(self, deg: int) -> None:
+        pages = self._selected()
+        self.pdf.rotate_pages(pages, deg)
+        self._after_structure_change()
+
+    def delete_pages(self) -> None:
+        pages = self._selected()
+        if QMessageBox.question(self, "Xoá trang",
+                                f"Xoá {len(pages)} trang: {', '.join(str(p + 1) for p in pages)}?"
+                                ) != QMessageBox.Yes:
+            return
+        try:
+            self.pdf.delete_pages(pages)
+        except ValueError as e:
+            self._error(str(e))
+            return
+        self._after_structure_change()
+
+    def insert_blank(self) -> None:
+        self.pdf.insert_blank_page(self.view.current_page())
+        self._after_structure_change()
+
+    def duplicate_page(self) -> None:
+        self.pdf.duplicate_page(self.view.current_page())
+        self._after_structure_change()
+
+    def _on_page_moved(self, src: int, dst: int) -> None:
+        self.pdf.move_page(src, dst)
+        self._after_structure_change()
+        self.view.go_to_page(dst)
+
+    def extract_pages(self) -> None:
+        text, ok = QInputDialog.getText(self, "Trích trang", "Các trang cần trích (vd 1-3, 7):",
+                                        text=",".join(str(p + 1) for p in self._selected()))
+        if not ok:
+            return
+        try:
+            pages = parse_page_ranges(text, self.pdf.page_count)
+        except ValueError as e:
+            self._error(str(e))
+            return
+        f, _ = QFileDialog.getSaveFileName(self, "Lưu trang trích", self._suggest("_trich.pdf"), PDF_FILTER)
+        if f:
+            self.pdf.extract_pages(pages, f)
+            self.statusBar().showMessage(f"Đã trích {len(pages)} trang → {f}", 5000)
+
+    def insert_pdf(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "Chọn PDF để chèn", "", PDF_FILTER)
+        if f:
+            try:
+                n = self.pdf.insert_pdf(f, at=self.view.current_page())
+            except Exception as e:  # noqa: BLE001
+                self._error(str(e))
+                return
+            self._after_structure_change()
+            self.statusBar().showMessage(f"Đã chèn {n} trang", 4000)
+
+    def _suggest(self, suffix: str) -> str:
+        if self.pdf.path:
+            return str(self.pdf.path.with_name(self.pdf.path.stem + suffix))
+        return "tai_lieu" + suffix
+
+    # =========================================================== chú thích
+    def _on_rect(self, page_no: int, rect: fitz.Rect) -> None:
+        tool = self.view.tool
+        if tool == Tool.SIGNATURE:
+            self._place_signature(page_no, rect)
+            return
+        if tool == Tool.DIGITAL_SIGN:
+            self._place_digital_signature(page_no, rect)
+            return
+        if tool == Tool.REDACT:
+            self.pdf.checkpoint()
+            sec.mark_redaction(self.pdf.page(page_no), rect)
+            self._after_page_change(page_no)
+            n = sec.count_pending_redactions(self.pdf.doc)
+            self.statusBar().showMessage(
+                f"Đã đánh dấu {n} vùng cần che – Bảo mật ▸ Áp dụng che vĩnh viễn để xoá hẳn", 6000)
+            return
+        if tool == Tool.TEXT:
+            dlg = NoteDialog("Thêm chữ", parent=self)
+            if not dlg.exec() or not dlg.text.strip():
+                return
+            self.pdf.checkpoint()
+            try:
+                ann.insert_text_box(self.pdf.page(page_no), rect, dlg.text,
+                                    fontsize=dlg.font_size.value())
+            except ValueError as e:
+                self.pdf.discard_checkpoint()   # chữ tràn khung → không có gì được ghi
+                self._error(str(e))
+                return
+        else:
+            self.pdf.checkpoint()
+            page = self.pdf.page(page_no)
+            {Tool.HIGHLIGHT: ann.add_highlight, Tool.UNDERLINE: ann.add_underline,
+             Tool.STRIKE: ann.add_strikeout, Tool.RECT: ann.add_rect}[tool](page, rect)
+        self._after_page_change(page_no)
+
+    def _on_click(self, page_no: int, pt: fitz.Point) -> None:
+        tool = self.view.tool
+        page = self.pdf.page(page_no)
+        if tool == Tool.NOTE:
+            dlg = NoteDialog("Ghi chú", parent=self)
+            dlg.show_size(False)
+            if dlg.exec() and dlg.text.strip():
+                self.pdf.checkpoint()
+                ann.add_note(self.pdf.page(page_no), pt, dlg.text,
+                             author=os.environ.get("USERNAME") or os.environ.get("USER", ""))
+                self._after_page_change(page_no)
+        elif tool in (Tool.ERASE, Tool.SIG_DELETE):
+            # Công cụ Xoá: ưu tiên chú thích, sau đó tới chữ ký
+            if tool == Tool.ERASE and ann.annot_at(page, pt) is not None:
+                self.pdf.checkpoint()
+                ann.delete_annot_at(self.pdf.page(page_no), pt)
+                self._after_page_change(page_no)
+                return
+            hit = sig.signature_at(page, pt)
+            if hit is None:
+                self.statusBar().showMessage(
+                    "Không có chữ ký" + (" hoặc chú thích" if tool == Tool.ERASE else "")
+                    + " tại vị trí này", 3000)
+                return
+            self.view.show_marks([(page_no, hit[1])], QColor(220, 38, 38, 70))
+            ok = QMessageBox.question(self, "Xoá chữ ký",
+                                      "Xoá chữ ký đã đánh dấu trên trang này?") == QMessageBox.Yes
+            self.view.clear_marks()
+            if ok:
+                self.pdf.checkpoint()
+                sig.delete_signature(self.pdf.page(page_no), hit[0])
+                self._after_page_change(page_no)
+                self.statusBar().showMessage("Đã xoá chữ ký (Ctrl+Z để hoàn tác)", 4000)
+        elif tool == Tool.EDIT_TEXT:
+            span = text_edit.span_at(page, pt)
+            if span is None:
+                self.statusBar().showMessage(
+                    "Không có chữ tại đây (trang scan? hãy OCR trước)", 4000)
+                return
+            self.view.show_marks([(page_no, span.bbox)])
+            dlg = TextEditDialog(span.text, span.size, span.font, self)
+            if dlg.exec() and dlg.new_text != span.text:
+                self.pdf.checkpoint()
+                text_edit.replace_span(self.pdf.page(page_no), span, dlg.new_text,
+                                       fit_width=dlg.fit.isChecked())
+                self._after_page_change(page_no)
+            self.view.clear_marks()
+
+    # ============================================================ chữ ký
+    def signature_new(self) -> None:
+        dlg = SignatureCreateDialog(self.sig_store, self)
+        if dlg.exec() and dlg.created and self.pdf.is_open:
+            if QMessageBox.question(self, "Đã lưu chữ ký",
+                                    f"Đã lưu \"{dlg.created.name}\".\nChèn chữ ký này vào trang ngay?"
+                                    ) == QMessageBox.Yes:
+                self.start_signature(dlg.created.id)
+
+    def signature_manage(self) -> None:
+        dlg = SignatureManagerDialog(self.sig_store, can_insert=self.pdf.is_open, parent=self)
+        if dlg.exec() and dlg.chosen_id:
+            self.start_signature(dlg.chosen_id)
+
+    def start_signature(self, sid: str) -> None:
+        """Chọn chữ ký rồi chuyển sang công cụ đặt chữ ký."""
+        s = self.sig_store.get(sid)
+        if s is None or not self.pdf.is_open:
+            return
+        self._active_sig = sid
+        self.view.set_stamp_preview(QPixmap(str(s.path)), sig.DEFAULT_WIDTH)
+        self.set_tool(Tool.SIGNATURE)
+        self.view.setFocus()
+        self.statusBar().showMessage(
+            f"Đặt chữ ký \"{s.name}\": bấm vào trang, hoặc kéo khung để chọn kích thước. Esc để thôi.")
+
+    def _place_signature(self, page_no: int, rect: fitz.Rect) -> None:
+        s = self.sig_store.get(self._active_sig) if self._active_sig else None
+        if s is None:
+            self.set_tool(Tool.HAND)
+            return
+        page = self.pdf.page(page_no)
+        if rect.width < 3 or rect.height < 3:
+            rect = sig.default_rect(page, fitz.Point(rect.x0, rect.y0), s.aspect)
+        self.pdf.checkpoint()
+        sig.insert_signature(self.pdf.page(page_no), rect, s.png_bytes())
+        self._after_page_change(page_no)
+        self.set_tool(Tool.HAND)
+        self.statusBar().showMessage(
+            f"Đã chèn chữ ký \"{s.name}\" vào trang {page_no + 1} (Ctrl+Z để hoàn tác)", 5000)
+
+    # ============================================================== bảo mật
+    def _ask_owner_password(self) -> bool:
+        """Hỏi mật khẩu chủ nếu chưa có toàn quyền. Trả về True nếu đã có quyền chủ."""
+        if self.pdf.owner_access:
+            return True
+        while True:
+            pw, ok = QInputDialog.getText(self, "Mật khẩu chủ",
+                                          "Tài liệu bị giới hạn quyền. Nhập mật khẩu chủ (owner password):",
+                                          QLineEdit.Password)
+            if not ok:
+                return False
+            if self.pdf.unlock_owner(pw):
+                self._update_ui()
+                self.statusBar().showMessage("Đã có toàn quyền với tài liệu", 4000)
+                return True
+            QMessageBox.warning(self, "Sai mật khẩu", "Mật khẩu chủ không đúng.")
+
+    def encrypt(self) -> None:
+        if not self.pdf.is_open or not self._ask_owner_password():
+            return
+        dlg = EncryptDialog(self)
+        if not dlg.exec():
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Lưu bản bảo mật", self._suggest("_baomat.pdf"),
+                                             PDF_FILTER)
+        if not out:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            sec.protect(self.pdf.doc, out, dlg.user_password, dlg.owner_password, dlg.allowed,
+                        watermark=dlg.watermark, rasterize_dpi=dlg.rasterize_dpi)
+        except Exception as e:  # noqa: BLE001
+            QApplication.restoreOverrideCursor()
+            self._error(str(e), "Không đặt được bảo mật")
+            return
+        QApplication.restoreOverrideCursor()
+        msg = (f"Đã lưu bản bảo mật AES-256:\n{out}\n\n"
+               + ("Cần mật khẩu khi mở file.\n" if dlg.user_password else "Mở không cần mật khẩu, nhưng bị giới hạn quyền.\n")
+               + "Hãy ghi nhớ mật khẩu chủ – không khôi phục được nếu quên.")
+        if QMessageBox.question(self, "Đã đặt bảo mật", msg + "\n\nMở bản bảo mật?") == QMessageBox.Yes:
+            self.open_file(out)
+
+    def watermark(self) -> None:
+        dlg = WatermarkDialog(self.pdf.page_count, self)
+        if not dlg.exec():
+            return
+        try:
+            pages = self._pages_from(dlg.pages.text())
+            wm = dlg.editor.value()
+            if not wm.text.strip():
+                raise sec.SecurityError("Nhập nội dung dấu bản quyền.")
+            self.pdf.checkpoint()
+            n = sec.add_watermark(self.pdf.doc, wm, pages)
+        except (ValueError, sec.SecurityError) as e:
+            self._error(str(e))
+            return
+        self._after_structure_change()
+        self.statusBar().showMessage(f"Đã đóng dấu bản quyền {n} trang (Ctrl+Z để hoàn tác)", 5000)
+
+    def decrypt(self) -> None:
+        if not self.pdf.is_open:
+            return
+        if not self.pdf.encrypted:
+            QMessageBox.information(self, "Gỡ bảo mật", "Tài liệu này không được mã hoá.")
+            return
+        if not self._ask_owner_password():
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Lưu bản không mã hoá",
+                                             self._suggest("_gobaomat.pdf"), PDF_FILTER)
+        if not out:
+            return
+        try:
+            sec.decrypt(self.pdf.doc, out, self.pdf.owner_access)
+        except Exception as e:  # noqa: BLE001
+            self._error(str(e))
+            return
+        if QMessageBox.question(self, "Đã gỡ bảo mật",
+                                f"Đã lưu bản không mã hoá:\n{out}\n\nMở file này?") == QMessageBox.Yes:
+            self.open_file(out)
+
+    def redact_find(self) -> None:
+        dlg = RedactSearchDialog(self.pdf.page_count, self)
+        if not dlg.exec():
+            return
+        try:
+            pages = self._pages_from(dlg.pages.text())
+            hits = sec.find_matches(self.pdf.doc, dlg.text.text(), dlg.patterns,
+                                    dlg.regex.text().strip(), pages)
+        except (ValueError, sec.SecurityError) as e:
+            self._error(str(e))
+            return
+        if not hits:
+            QMessageBox.information(self, "Che thông tin", "Không tìm thấy nội dung phù hợp.")
+            return
+        sample = ", ".join(sorted({h[2] for h in hits})[:8])
+        if QMessageBox.question(
+                self, "Che thông tin",
+                f"Tìm thấy {len(hits)} vị trí trên {len({h[0] for h in hits})} trang, ví dụ:\n{sample}\n\n"
+                "Đánh dấu tất cả để che?") != QMessageBox.Yes:
+            return
+        self.pdf.checkpoint()
+        for pno, rect, _t in hits:
+            sec.mark_redaction(self.pdf.page(pno), rect)
+        self._after_structure_change()
+        self.view.go_to_page(hits[0][0])
+        self.statusBar().showMessage(
+            f"Đã đánh dấu {len(hits)} vùng. Xem lại rồi chọn Bảo mật ▸ Áp dụng che vĩnh viễn.", 8000)
+
+    def redact_apply(self) -> None:
+        n = sec.count_pending_redactions(self.pdf.doc)
+        if n == 0:
+            QMessageBox.information(self, "Che thông tin",
+                                    "Chưa có vùng nào được đánh dấu. Dùng công cụ Đánh dấu vùng cần che "
+                                    "hoặc Tìm và đánh dấu thông tin cần che.")
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Áp dụng che vĩnh viễn")
+        box.setText(f"Xoá vĩnh viễn chữ, hình ảnh và nét vẽ dưới {n} vùng đã đánh dấu, thay bằng ô đen?")
+        box.setInformativeText("Sau khi LƯU, nội dung bị che không thể khôi phục từ file. "
+                               "Nên dùng Lưu thành… để giữ bản gốc.")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        box.button(QMessageBox.Yes).setText("Che vĩnh viễn")
+        box.button(QMessageBox.Cancel).setText("Huỷ")
+        if box.exec() != QMessageBox.Yes:
+            return
+        self.pdf.checkpoint()
+        pages = sec.apply_redactions(self.pdf.doc)
+        self._after_structure_change()
+        self.statusBar().showMessage(f"Đã che {n} vùng trên {pages} trang. Hãy Lưu thành… file mới.", 8000)
+
+    def redact_clear(self) -> None:
+        if sec.count_pending_redactions(self.pdf.doc) == 0:
+            return
+        self.pdf.checkpoint()
+        n = sec.clear_redaction_marks(self.pdf.doc)
+        self._after_structure_change()
+        self.statusBar().showMessage(f"Đã bỏ {n} vùng đánh dấu che", 4000)
+
+    def scrub(self) -> None:
+        info = sec.security_info(self.pdf.doc, self.pdf.owner_access)
+        dlg = ScrubDialog(info, self)
+        if not dlg.exec() or not dlg.options:
+            return
+        self.pdf.checkpoint()
+        try:
+            sec.scrub(self.pdf.doc, dlg.options)
+        except Exception as e:  # noqa: BLE001
+            self.pdf.undo()
+            self._error(f"Không xoá được thông tin ẩn: {e}")
+            return
+        self._after_structure_change()
+        self.statusBar().showMessage("Đã xoá thông tin ẩn – lưu file để hoàn tất", 6000)
+
+    def security_info(self) -> None:
+        info = sec.security_info(self.pdf.doc, self.pdf.owner_access)
+        name = self.pdf.path.name if self.pdf.path else "Chưa đặt tên"
+        SecurityInfoDialog(info, name, self).exec()
+
+    # ============================================================ chữ ký số
+    def _warn_signed_edit(self) -> None:
+        QMessageBox.warning(
+            self, "Tài liệu đã ký số",
+            "Tài liệu này có chữ ký số. Mọi chỉnh sửa (kể cả chú thích, xoay trang) "
+            "sẽ làm các chữ ký số hiện có KHÔNG CÒN HIỆU LỰC sau khi lưu.\n\n"
+            "Bấm Hoàn tác (Ctrl+Z) nếu không muốn thay đổi.")
+
+    def digital_sign(self) -> None:
+        if not self.pdf.is_open:
+            return
+        if self.pdf.modified and self.pdf.signed:
+            if QMessageBox.question(
+                    self, "Ký số",
+                    "Tài liệu đã ký số trước đó và vừa bị chỉnh sửa – các chữ ký cũ sẽ mất "
+                    "hiệu lực. Vẫn ký trên nội dung hiện tại?") != QMessageBox.Yes:
+                return
+        dlg = DigitalSignDialog(self.settings, self.sig_store, self)
+        if not dlg.exec() or dlg.spec is None:
+            return
+        self._pending_dsign = (dlg.spec, dlg.opts)
+        if dlg.opts.appearance.visible:
+            self.view.set_stamp_preview(dlg.preview_pixmap(), ds.DEFAULT_BOX[0])
+            self.set_tool(Tool.DIGITAL_SIGN)
+            self.view.setFocus()
+            self.statusBar().showMessage(
+                "Bấm vào trang để đặt chữ ký số, hoặc kéo khung để chọn kích thước. Esc để huỷ.")
+        else:
+            self._run_digital_sign()
+
+    def _place_digital_signature(self, page_no: int, rect: fitz.Rect) -> None:
+        if self._pending_dsign is None:
+            self.set_tool(Tool.HAND)
+            return
+        page = self.pdf.page(page_no)
+        if rect.width < 10 or rect.height < 10:
+            w, h = ds.DEFAULT_BOX
+            rect = sig.default_rect(page, fitz.Point(rect.x0, rect.y0), h / w, width=w)
+        _spec, opts = self._pending_dsign
+        opts.page, opts.rect = page_no, tuple(rect)
+        self._run_digital_sign()
+
+    def _run_digital_sign(self) -> None:
+        spec, opts = self._pending_dsign
+        # giữ lại cho tới khi ký xong, rồi mới về công cụ cuộn (xoá PIN)
+        self._pending_dsign = None
+        self.tool_actions[Tool.HAND].setChecked(True)
+        self.view.set_tool(Tool.HAND)
+        self.view.set_stamp_preview(None)
+        out, _ = QFileDialog.getSaveFileName(self, "Lưu tài liệu đã ký số",
+                                             self._suggest("_daky.pdf"), PDF_FILTER)
+        if not out:
+            spec.password = ""
+            return
+        src, is_tmp = self.pdf.source_path_for_processing()
+
+        def done(path) -> None:
+            spec.password = ""
+            _cleanup(src, is_tmp)
+            self.pdf.modified = False   # nội dung đã nằm trong file đã ký
+            self.open_file(path, reload=True)
+            QMessageBox.information(
+                self, "Đã ký số",
+                f"Đã ký số và lưu:\n{path}\n\nLưu ý: sau khi ký, không chỉnh sửa file này nữa "
+                "(mọi thay đổi sẽ làm chữ ký mất hiệu lực).")
+
+        def fail(m: str) -> None:
+            spec.password = ""
+            _cleanup(src, is_tmp)
+            self._error(m, "Ký số thất bại")
+
+        run_task(self, "Đang ký số…", ds.sign_pdf, done, fail,
+                 src=src, dst=out, spec=spec, opts=opts)
+
+    def verify_signatures(self) -> None:
+        if not self.pdf.is_open:
+            return
+        if self.pdf.path is None or not self.pdf.path.exists():
+            self._error("Hãy lưu tài liệu trước khi kiểm tra chữ ký số.")
+            return
+        if self.pdf.modified:
+            QMessageBox.information(self, "Kiểm tra chữ ký số",
+                                    "Tài liệu có thay đổi chưa lưu – sẽ kiểm tra bản đã lưu trên đĩa.")
+        path = str(self.pdf.path)
+
+        def done(results) -> None:
+            dlg = VerifyResultDialog(path, results, self.trust_dir, self)
+            dlg.goToSignature.connect(self._go_to_signature)
+            dlg.rootsChanged.connect(self.verify_signatures)
+            dlg.exec()
+
+        run_task(self, "Đang kiểm tra chữ ký số…", ds.verify_pdf, done,
+                 lambda m: self._error(m, "Kiểm tra thất bại"),
+                 path=path, trust_roots_dir=self.trust_dir)
+
+    def _go_to_signature(self, page: int, rect) -> None:
+        self.view.go_to_page(page)
+        if rect:
+            self.view.show_marks([(page, fitz.Rect(rect))], QColor(37, 99, 235, 60))
+
+    def _on_ink(self, page_no: int, strokes: list) -> None:
+        self.pdf.checkpoint()
+        ann.add_ink(self.pdf.page(page_no), strokes)
+        self._after_page_change(page_no)
+
+    # ============================================================== tìm kiếm
+    def focus_search(self) -> None:
+        self.search_box.setFocus()
+        self.search_box.selectAll()
+
+    def search_next(self) -> None:
+        q = self.search_box.text().strip()
+        if not q or not self.pdf.is_open:
+            self.view.clear_marks()
+            return
+        if self.tab.last_query != q:
+            self.tab.last_query = q
+            self.tab.search_hits = text_edit.search(self.pdf.doc, q)
+            self.tab.search_pos = -1
+            self.view.show_marks(self.tab.search_hits)
+        if not self.tab.search_hits:
+            self.statusBar().showMessage("Không tìm thấy", 3000)
+            return
+        self.tab.search_pos = (self.tab.search_pos + 1) % len(self.tab.search_hits)
+        page, _r = self.tab.search_hits[self.tab.search_pos]
+        self.view.go_to_page(page)
+        self.statusBar().showMessage(
+            f"Kết quả {self.tab.search_pos + 1}/{len(self.tab.search_hits)} – trang {page + 1}", 4000)
+
+    def find_replace(self) -> None:
+        dlg = FindReplaceDialog(self)
+        dlg.find.setText(self.search_box.text())
+        if not dlg.exec() or not dlg.find.text():
+            return
+        try:
+            pages = (parse_page_ranges(dlg.pages.text(), self.pdf.page_count)
+                     if dlg.pages.text().strip() else None)
+        except ValueError as e:
+            self._error(str(e))
+            return
+        self.pdf.checkpoint()
+        n = text_edit.find_and_replace(self.pdf.doc, dlg.find.text(), dlg.replace.text(),
+                                       pages=pages, match_case=dlg.case.isChecked())
+        if n == 0:
+            self.pdf.discard_checkpoint()
+        else:
+            self.tab.last_query = None
+            self._after_structure_change()
+        QMessageBox.information(self, "Tìm và thay thế", f"Đã thay {n} chỗ.")
+
+    # ============================================================ chuyển đổi
+    def _pages_from(self, text: str) -> list[int] | None:
+        return parse_page_ranges(text, self.pdf.page_count) if text.strip() else None
+
+    def export(self, kind: str) -> None:
+        src, is_tmp = self.pdf.source_path_for_processing()
+        try:
+            dlg = ExportDialog(kind, self.pdf.page_count, convert.scanned_ratio(src), self)
+            if not dlg.exec():
+                raise _Abort
+            pages = self._pages_from(dlg.pages.text())
+            if kind == "images":
+                out = QFileDialog.getExistingDirectory(self, "Thư mục lưu ảnh")
+                if not out:
+                    raise _Abort
+                fn, kw = convert.to_images, dict(src=src, out_dir=out, dpi=dlg.dpi.value(),
+                                                 fmt=dlg.fmt.currentText(), pages=pages)
+            else:
+                ext = {"word": ".docx", "excel": ".xlsx", "text": ".txt"}[kind]
+                filt = {"word": "Word (*.docx)", "excel": "Excel (*.xlsx)", "text": "Text (*.txt)"}[kind]
+                out, _ = QFileDialog.getSaveFileName(self, "Lưu", self._suggest(ext), filt)
+                if not out:
+                    raise _Abort
+                if kind == "word":
+                    fn, kw = convert.to_word, dict(src=src, dst=out, pages=pages)
+                elif kind == "excel":
+                    fn, kw = convert.to_excel, dict(
+                        src=src, dst=out, pages=pages, mode=dlg.mode.currentData(),
+                        one_sheet=dlg.one_sheet.isChecked(),
+                        convert_numbers=dlg.numbers.isChecked())
+                else:
+                    fn, kw = convert.to_text, dict(src=src, dst=out, pages=pages)
+        except _Abort:
+            _cleanup(src, is_tmp)
+            return
+        except ValueError as e:
+            _cleanup(src, is_tmp)
+            self._error(str(e))
+            return
+
+        def done(result) -> None:
+            _cleanup(src, is_tmp)
+            msg = f"Đã xuất xong:\n{out}"
+            if kind == "excel" and isinstance(result, dict):
+                msg += f"\n\nBảng: {result['tables']} · Trang lấy theo chữ: {result['text_pages']}"
+            if QMessageBox.question(self, "Hoàn tất", msg + "\n\nMở kết quả?") == QMessageBox.Yes:
+                _open_external(out)
+
+        def fail(m: str) -> None:
+            _cleanup(src, is_tmp)
+            self._error(m, "Chuyển đổi thất bại")
+
+        run_task(self, "Đang chuyển đổi…", fn, done, fail, **kw)
+
+    # ================================================================== OCR
+    def run_ocr(self) -> None:
+        dlg = OcrDialog(ocr.available_languages(), self.pdf.page_count, self)
+        if not dlg.exec():
+            return
+        try:
+            pages = self._pages_from(dlg.pages.text())
+        except ValueError as e:
+            self._error(str(e))
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Lưu PDF sau OCR", self._suggest("_ocr.pdf"), PDF_FILTER)
+        if not out:
+            return
+        src, is_tmp = self.pdf.source_path_for_processing()
+
+        def done(stats) -> None:
+            _cleanup(src, is_tmp)
+            if QMessageBox.question(
+                    self, "OCR xong",
+                    f"Đã OCR {stats['ocr']} trang, giữ nguyên {stats['skipped']} trang.\n"
+                    f"Mở file kết quả?") == QMessageBox.Yes:
+                self.open_file(out)
+
+        def fail(m: str) -> None:
+            _cleanup(src, is_tmp)
+            self._error(m, "OCR thất bại")
+
+        run_task(self, "Đang nhận dạng chữ…", ocr.ocr_document, done, fail,
+                 src_path=src, dst_path=out, lang=dlg.lang.currentText().strip(),
+                 dpi=dlg.dpi.value(), skip_text_pages=dlg.skip.isChecked(), pages=pages)
+
+    # ============================================================= so sánh
+    def compare(self) -> None:
+        dlg = CompareSetupDialog(str(self.pdf.path) if self.pdf.path else "", self)
+        if not dlg.exec():
+            return
+
+        def done(res) -> None:
+            w = CompareWindow(res)
+            self._children = [c for c in self._children if c.isVisible()] + [w]
+            w.show()
+
+        run_task(self, "Đang so sánh…", compare_pdfs, done,
+                 lambda m: self._error(m, "So sánh thất bại"),
+                 path_a=dlg.a.path, path_b=dlg.b.path,
+                 ignore_case=dlg.ignore_case.isChecked(),
+                 ignore_headers=dlg.ignore_hf.isChecked())
+
+    # ========================================================== gộp / tách
+    def merge(self, initial: list[str] | None = None) -> None:
+        dlg = MergeDialog(initial if isinstance(initial, list) else None, self)
+        if not dlg.exec():
+            return
+        files = dlg.files()
+        if len(files) < 2:
+            self._error("Cần ít nhất 2 file để gộp.")
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Lưu file gộp", "gop.pdf", PDF_FILTER)
+        if not out:
+            return
+
+        def job(progress, cancelled, **kw):
+            merge_pdfs(files, out, progress)
+            return out
+
+        def done(path) -> None:
+            if QMessageBox.question(self, "Đã gộp", f"Đã gộp {len(files)} file.\nMở file kết quả?"
+                                    ) == QMessageBox.Yes:
+                self.open_file(path)
+
+        run_task(self, "Đang gộp…", job, done, lambda m: self._error(m))
+
+    def split(self) -> None:
+        dlg = SplitDialog(self.pdf.page_count, self)
+        if not dlg.exec():
+            return
+        try:
+            groups = (chunk_pages(self.pdf.page_count, dlg.every.value())
+                      if dlg.by_every.isChecked()
+                      else parse_split_groups(dlg.groups.text(), self.pdf.page_count))
+        except ValueError as e:
+            self._error(str(e))
+            return
+        out_dir = QFileDialog.getExistingDirectory(self, "Thư mục lưu các phần")
+        if not out_dir:
+            return
+        stem = self.pdf.path.stem if self.pdf.path else "tai_lieu"
+        files = self.pdf.split(groups, out_dir, stem)
+        QMessageBox.information(self, "Đã tách", f"Đã tạo {len(files)} file trong:\n{out_dir}")
+
+    def show_help(self) -> None:
+        from .help_window import HelpWindow
+        HelpWindow.show_manual(self)
+
+    def about(self) -> None:
+        from PySide6 import __version__ as qt_version
+        AboutDialog(self, extra=f"PyMuPDF {fitz.VersionBind} · PySide6 {qt_version}").exec()
+
+
+class _Abort(Exception):
+    pass
+
+
+def _cleanup(path: str, is_tmp: bool) -> None:
+    if is_tmp:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _open_external(path: str) -> None:
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    QDesktopServices.openUrl(QUrl.fromLocalFile(path))

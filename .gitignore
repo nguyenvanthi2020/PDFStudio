@@ -1,0 +1,27 @@
+# Môi trường Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Sản phẩm đóng gói (đưa lên GitHub Releases, không đưa vào mã nguồn)
+build/
+dist/
+dist_installer/
+*.spec
+
+# Hệ điều hành / trình soạn thảo
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# Không bao giờ đưa lên: chứng thư số, khoá, mật khẩu
+*.pfx
+*.p12
+*.key
+*.pem
+.env

@@ -1,0 +1,29 @@
+@echo off
+REM Dong goi PDF Studio thanh thu muc chay duoc (dist\PDFStudio\PDFStudio.exe)
+REM Chay trong moi truong ao da cai requirements-dev.txt
+cd /d "%~dp0"
+
+pyinstaller --noconfirm --clean --windowed ^
+  --name PDFStudio ^
+  --icon assets\app.ico ^
+  --add-data "pdfstudio\assets;pdfstudio\assets" ^
+  --collect-all pdf2docx ^
+  --collect-all fitz ^
+  --collect-all pymupdf ^
+  --collect-all pyhanko ^
+  --collect-all pyhanko_certvalidator ^
+  --collect-all pkcs11 ^
+  --hidden-import requests ^
+  --hidden-import pythoncom ^
+  --hidden-import win32com.client ^
+  --exclude-module tkinter ^
+  --exclude-module tensorflow ^
+  main.py || exit /b 1
+
+REM Bieu tuong cho file .pdf khi PDF Studio la ung dung mac dinh
+copy /y assets\pdf_document.ico dist\PDFStudio\ >nul
+
+echo.
+echo Xong. File chay: dist\PDFStudio\PDFStudio.exe
+echo Luu y: Tesseract OCR can cai rieng tren may su dung (xem README).
+if /i not "%1"=="nopause" pause

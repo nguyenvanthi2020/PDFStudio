@@ -1,0 +1,15 @@
+PyMuPDF>=1.24.10
+PySide6>=6.6
+pdf2docx>=0.5.8
+openpyxl>=3.1
+pytesseract>=0.3.10
+Pillow>=10.1
+# Chữ ký số (PAdES): pyHanko + hỗ trợ USB token (PKCS#11) và ảnh hiển thị
+pyhanko[pkcs11,image-support]>=0.25
+cryptography>=42
+# Lấy dấu thời gian (TSA) và kiểm tra thu hồi chứng thư qua mạng
+requests>=2.31
+# Tạo PDF từ Word/Excel/PowerPoint bằng Microsoft Office (chỉ Windows)
+pywin32>=306; sys_platform == "win32"
+# python-docx (đi kèm pdf2docx) dùng cho cách chuyển đơn giản .docx → PDF
+python-docx>=1.1

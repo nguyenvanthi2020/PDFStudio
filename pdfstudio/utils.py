@@ -1,0 +1,173 @@
+"""Hàm tiện ích thuần Python (không phụ thuộc PyMuPDF/Qt) – dễ kiểm thử."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+
+def parse_page_ranges(text: str, page_count: int) -> list[int]:
+    """Chuyển chuỗi kiểu "1-3, 5, 8-" thành danh sách chỉ số trang (bắt đầu từ 0).
+
+    - Chuỗi rỗng hoặc "all"/"tất cả" → mọi trang.
+    - "8-" → từ trang 8 đến hết; "-3" → trang 1 đến 3.
+    - Giữ nguyên thứ tự người dùng nhập, bỏ trùng lặp.
+    """
+    text = (text or "").strip().lower()
+    if text in ("", "all", "tất cả", "tat ca"):
+        return list(range(page_count))
+
+    result: list[int] = []
+    seen: set[int] = set()
+    for part in re.split(r"[,;\s]+", text):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d*)\s*-\s*(\d*)", part)
+        if m:
+            start = int(m.group(1)) if m.group(1) else 1
+            end = int(m.group(2)) if m.group(2) else page_count
+        elif part.isdigit():
+            start = end = int(part)
+        else:
+            raise ValueError(f"Không hiểu phạm vi trang: '{part}'")
+        if start < 1 or end > page_count or start > end:
+            raise ValueError(
+                f"Phạm vi '{part}' nằm ngoài tài liệu (1–{page_count})"
+            )
+        for p in range(start - 1, end):
+            if p not in seen:
+                seen.add(p)
+                result.append(p)
+    if not result:
+        raise ValueError("Chưa chọn trang nào")
+    return result
+
+
+def parse_split_groups(text: str, page_count: int) -> list[list[int]]:
+    """Mỗi nhóm cách nhau bởi dấu ';' sẽ thành một file khi tách.
+
+    Ví dụ "1-3; 4-6; 7-" → 3 file.
+    """
+    groups = [g for g in (text or "").split(";") if g.strip()]
+    if not groups:
+        raise ValueError("Chưa nhập nhóm trang")
+    return [parse_page_ranges(g, page_count) for g in groups]
+
+
+def chunk_pages(page_count: int, every: int) -> list[list[int]]:
+    """Chia tài liệu thành các nhóm, mỗi nhóm `every` trang."""
+    if every < 1:
+        raise ValueError("Số trang mỗi phần phải ≥ 1")
+    return [list(range(i, min(i + every, page_count)))
+            for i in range(0, page_count, every)]
+
+
+def space_variants(q: str) -> list[str]:
+    """Biến thể của chuỗi tìm kiếm: dấu cách thường và dấu cách không ngắt (U+00A0).
+
+    Nhiều font (vd Arial) ánh xạ ký tự cách thành U+00A0 khi trích chữ,
+    nên cần tìm cả hai dạng.
+    """
+    out = [q]
+    if " " in q:
+        out.append(q.replace(" ", "\u00a0"))
+    return out
+
+
+def normalize_text(s: str) -> str:
+    """Chuẩn hoá Unicode NFC (tiếng Việt dựng sẵn vs tổ hợp) và khoảng trắng."""
+    s = unicodedata.normalize("NFC", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+_VI_THOUSANDS = re.compile(r"^-?\d{1,3}(\.\d{3})+(,\d+)?$")   # 1.234.567,89
+_EN_THOUSANDS = re.compile(r"^-?\d{1,3}(,\d{3})+\.\d+$")       # 1,234.56
+_VI_DECIMAL = re.compile(r"^-?\d+,\d{1,2}$|^-?\d+,\d{4,}$")    # 12,5 / 0,12345
+_PLAIN = re.compile(r"^-?\d+(\.\d+)?$")                         # 1234 / 12.5
+
+
+def smart_number(value: str):
+    """Thử chuyển chuỗi sang số theo cả định dạng Việt Nam và quốc tế.
+
+    Các trường hợp mơ hồ (vd "1,234" có thể là 1234 hoặc 1,234) giữ nguyên chuỗi.
+    Trả về int/float nếu chuyển được, ngược lại trả về chuỗi gốc.
+    """
+    if value is None:
+        return None
+    s = str(value).strip().replace(" ", "").replace(" ", "")
+    if not s:
+        return value
+    pct = s.endswith("%")
+    if pct:
+        s = s[:-1]
+    num: float | None = None
+    if _PLAIN.match(s):
+        num = float(s)
+    elif _VI_THOUSANDS.match(s):
+        num = float(s.replace(".", "").replace(",", "."))
+    elif _EN_THOUSANDS.match(s):
+        num = float(s.replace(",", ""))
+    elif _VI_DECIMAL.match(s):
+        num = float(s.replace(",", "."))
+    if num is None:
+        return value
+    if pct:
+        return num / 100
+    if num.is_integer() and "." not in s and "," not in s:
+        # Giữ chuỗi nếu có số 0 đứng đầu (mã số, số điện thoại…)
+        if len(s.lstrip("-")) > 1 and s.lstrip("-").startswith("0"):
+            return value
+        return int(num)
+    return num
+
+
+def safe_sheet_title(title: str, existing: set[str]) -> str:
+    """Tên sheet Excel: ≤31 ký tự, không chứa []:*?/\\ và không trùng."""
+    title = re.sub(r"[\[\]:*?/\\]", "_", title)[:31] or "Sheet"
+    base, n = title, 2
+    while title in existing:
+        suffix = f"_{n}"
+        title = base[: 31 - len(suffix)] + suffix
+        n += 1
+    existing.add(title)
+    return title
+
+
+# ------------------------------------------------------------------ in ấn
+def fit_rect(src_w: float, src_h: float, box_w: float, box_h: float,
+             upscale: bool = True) -> tuple[float, float, float, float]:
+    """Đặt khung src vừa trong box, giữ tỉ lệ, căn giữa → (x, y, w, h)."""
+    if src_w <= 0 or src_h <= 0:
+        return 0.0, 0.0, 0.0, 0.0
+    k = min(box_w / src_w, box_h / src_h)
+    if not upscale:
+        k = min(k, 1.0)
+    w, h = src_w * k, src_h * k
+    return (box_w - w) / 2, (box_h - h) / 2, w, h
+
+
+def should_rotate(page_w: float, page_h: float, paper_w: float, paper_h: float) -> bool:
+    """Trang ngang in trên giấy dọc (hoặc ngược lại) thì xoay 90° để to nhất có thể."""
+    return (page_w > page_h) != (paper_w > paper_h) and abs(page_w - page_h) > 1
+
+
+def pages_for_print(mode: str, page_count: int, current: int = 0,
+                    from_page: int = 0, to_page: int = 0, ranges: str = "") -> list[int]:
+    """Danh sách trang (0-based) cần in.
+
+    mode: "all" | "current" | "range" (from_page/to_page 1-based, 0 = không giới hạn)
+          | "custom" (chuỗi kiểu "1-3, 7").
+    """
+    if page_count <= 0:
+        return []
+    if mode == "current":
+        return [min(max(current, 0), page_count - 1)]
+    if mode == "range":
+        a = max(1, from_page or 1)
+        b = min(page_count, to_page or page_count)
+        if a > b:
+            raise ValueError("Phạm vi trang in không hợp lệ")
+        return list(range(a - 1, b))
+    if mode == "custom":
+        return parse_page_ranges(ranges, page_count)
+    return list(range(page_count))
