@@ -248,3 +248,17 @@ def test_license_bundled():
     p = license_path()
     assert p is not None and "GNU AFFERO GENERAL PUBLIC LICENSE" in p.read_text(encoding="utf-8")
     assert SOURCE_URL.startswith("https://github.com/")
+
+
+def test_parse_zoom():
+    from pdfstudio.utils import FIT_PAGE, FIT_WIDTH, parse_zoom, zoom_label
+
+    assert parse_zoom("150") == 1.5
+    assert parse_zoom(" 135 % ") == 1.35
+    assert parse_zoom("87,5") == 0.875
+    assert parse_zoom("5") == 0.2 and parse_zoom("9000%") == 6.0     # giới hạn 20–600%
+    assert parse_zoom("Vừa trang") == FIT_PAGE
+    assert parse_zoom("vừa chiều rộng") == FIT_WIDTH
+    for bad in ("", "abc", "-50", "0", None):
+        assert parse_zoom(bad) is None
+    assert zoom_label(1.25) == "125%" and zoom_label(0.875) == "87,5%"

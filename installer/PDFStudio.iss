@@ -3,7 +3,7 @@
 ; Đầu vào: thư mục dist\PDFStudio do build_exe.bat tạo ra.
 
 #define AppName "PDF Studio"
-#define AppVersion "0.6.0"
+#define AppVersion "1.0.0"
 #define AppPublisher "Công ty Cổ phần thương mại công nghệ Xuân Mai Green"
 #define AppExe "PDFStudio.exe"
 #define ProgId "PDFStudio.Document"

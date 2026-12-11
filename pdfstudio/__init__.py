@@ -1,6 +1,6 @@
 """PDF Studio – đọc, chỉnh sửa, ký, bảo mật, OCR, so sánh và chuyển đổi PDF sang Word/Excel."""
 
-__version__ = "0.6.0"
+__version__ = "1.0.0"
 APP_NAME = "PDF Studio"
 
 AUTHOR_NAME = "Nguyễn Văn Thị"

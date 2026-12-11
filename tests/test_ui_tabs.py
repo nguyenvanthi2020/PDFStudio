@@ -70,3 +70,22 @@ def test_start_page_recent_and_reopen(app, tmp_path):
         for i in range(w.tabs.count()):
             w.tabs.widget(i).pdf.close()
         w.close()
+
+
+def test_zoom_box(app, tmp_path):
+    a = _pdf(tmp_path / "z.pdf", 2)
+    w = MainWindow()
+    try:
+        w.open_file(a)
+        w.zoom_box.setEditText("135")
+        w.zoom_box.lineEdit().returnPressed.emit()
+        assert abs(w.view.zoom - 1.35) < 1e-6
+        assert w.status_zoom.currentText() == "135%"             # hai ô luôn khớp nhau
+        w.status_zoom.setEditText("abc")
+        w.status_zoom.lineEdit().returnPressed.emit()
+        assert abs(w.view.zoom - 1.35) < 1e-6                    # gõ sai: giữ nguyên
+        w.view.set_zoom(2.0)
+        assert w.zoom_box.currentText() == "200%"
+    finally:
+        w.pdf.close()
+        w.close()

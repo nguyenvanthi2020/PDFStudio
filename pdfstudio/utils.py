@@ -171,3 +171,38 @@ def pages_for_print(mode: str, page_count: int, current: int = 0,
     if mode == "custom":
         return parse_page_ranges(ranges, page_count)
     return list(range(page_count))
+
+
+# ------------------------------------------------------------------ thu phóng
+ZOOM_PRESETS = (25, 50, 75, 100, 125, 150, 200, 300, 400, 600)
+FIT_PAGE, FIT_WIDTH = "fit_page", "fit_width"
+
+
+def parse_zoom(text: str, lo: float = 20, hi: float = 600):
+    """Đọc tỉ lệ thu phóng người dùng gõ → hệ số (1.0 = 100%), FIT_PAGE, FIT_WIDTH hoặc None.
+
+    Nhận "150", "150%", "150 %", "87,5", "87.5%"; "trang"/"vừa trang" → FIT_PAGE,
+    "rộng"/"vừa chiều rộng" → FIT_WIDTH. Giá trị ngoài [lo, hi]% được đưa về giới hạn.
+    """
+    if text is None:
+        return None
+    s = str(text).strip().lower()
+    if not s:
+        return None
+    if "rộng" in s or "width" in s:
+        return FIT_WIDTH
+    if "trang" in s or "page" in s:
+        return FIT_PAGE
+    s = s.replace("%", "").replace(" ", "").replace(" ", "").replace(",", ".")
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    if v != v or v <= 0:          # NaN hoặc ≤ 0
+        return None
+    return max(lo, min(hi, v)) / 100.0
+
+
+def zoom_label(z: float) -> str:
+    p = z * 100
+    return f"{p:.0f}%" if abs(p - round(p)) < 0.05 else f"{p:.1f}%".replace(".", ",")

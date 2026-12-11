@@ -25,7 +25,7 @@ from ..core.signature_store import SignatureStore
 from ..core.compare import compare_pdfs
 from ..core.document import PasswordRequired, PdfDocument, merge_pdfs
 from ..recent import RecentFiles, menu_label
-from ..utils import chunk_pages, parse_page_ranges, parse_split_groups
+from ..utils import FIT_PAGE, chunk_pages, parse_page_ranges, parse_split_groups
 from .compare_window import CompareWindow
 from .dialogs import (CompareSetupDialog, ExportDialog, FindReplaceDialog,
                       MergeDialog, NoteDialog, OcrDialog, SplitDialog,
@@ -40,6 +40,7 @@ from .security_dialogs import (AboutDialog, DefaultAppDialog, EncryptDialog,
 from .signature_dialogs import SignatureCreateDialog, SignatureManagerDialog
 from .start_page import StartPage
 from .thumbnails import ThumbnailPanel
+from .zoom_box import ZoomBox
 from .to_pdf_dialog import ConvertToPdfDialog
 from .workers import run_task
 
@@ -119,7 +120,7 @@ class MainWindow(QMainWindow):
         self.status_lock = QLabel()
         self.statusBar().addPermanentWidget(self.status_lock)
         self.status_page = QLabel()
-        self.status_zoom = QLabel()
+        self.status_zoom = self._zoom_box(compact=True)
         self.statusBar().addPermanentWidget(self.status_page)
         self.statusBar().addPermanentWidget(self.status_zoom)
         self.setAcceptDrops(True)
@@ -187,6 +188,8 @@ class MainWindow(QMainWindow):
         self.a_fit_w = A("Vừa chiều rộng", lambda: self.view.fit_width(), "Ctrl+2", ico="fit_width")
         self.a_fit_p = A("Vừa trang", lambda: self.view.fit_page(), "Ctrl+1", ico="fit_page")
         self.a_actual = A("Kích thước thật", lambda: self.view.set_zoom(1.0), "Ctrl+0")
+        self.a_zoom_custom = A("Tỉ lệ tuỳ chỉnh…", self._focus_zoom_box, "Ctrl+Alt+Z",
+                               tip="Gõ tỉ lệ thu phóng bất kỳ (vd 135%)")
         # Công cụ
         self.a_ocr = A("Nhận dạng chữ (OCR)…", self.run_ocr, ico="ocr")
         self.a_compare = A("So sánh hai PDF…", self.compare, ico="compare")
@@ -308,7 +311,8 @@ class MainWindow(QMainWindow):
                   self.a_scrub, self.a_secinfo):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Xem")
-        for a in (self.a_zoom_in, self.a_zoom_out, self.a_actual, self.a_fit_w, self.a_fit_p):
+        for a in (self.a_zoom_in, self.a_zoom_out, self.a_actual, self.a_fit_w, self.a_fit_p,
+                  self.a_zoom_custom):
             m.addAction(a)
         m.addAction(self.thumb_dock.toggleViewAction())
         m = mb.addMenu("C&huyển đổi")
@@ -330,8 +334,14 @@ class MainWindow(QMainWindow):
         tb.setIconSize(QSize(22, 22))
         self.addToolBar(tb)
         for a in (self.a_open, self.a_save, self.a_print, None, self.a_undo, self.a_redo, None,
-                  self.a_zoom_out, self.a_zoom_in, self.a_fit_w, self.a_fit_p, None):
-            tb.addSeparator() if a is None else tb.addAction(a)
+                  self.a_zoom_out, "zoom", self.a_zoom_in, self.a_fit_w, self.a_fit_p, None):
+            if a is None:
+                tb.addSeparator()
+            elif a == "zoom":
+                self.zoom_box = self._zoom_box()
+                tb.addWidget(self.zoom_box)
+            else:
+                tb.addAction(a)
         self.page_box = QSpinBox()
         self.page_box.setMinimum(1)
         self.page_box.setKeyboardTracking(False)
@@ -414,7 +424,7 @@ class MainWindow(QMainWindow):
         v.inkDrawn.connect(self._on_ink)
         v.toolCancelled.connect(lambda: self.set_tool(Tool.HAND))
         v.currentPageChanged.connect(self._on_page_changed)
-        v.zoomChanged.connect(lambda z: self.status_zoom.setText(f" {z:.0%} "))
+        v.zoomChanged.connect(lambda z, t=tab: self._show_zoom(z) if t is self.tab else None)
         st = tab.start
         st.openRequested.connect(self.open_dialog)
         st.createRequested.connect(lambda: self.create_pdf_from_files())
@@ -624,7 +634,8 @@ class MainWindow(QMainWindow):
                   self.a_find, self.a_replace, self.a_rot_l, self.a_rot_r, self.a_del_page,
                   self.a_blank, self.a_dup, self.a_extract, self.a_word, self.a_excel,
                   self.a_images, self.a_text, self.a_ocr, self.a_zoom_in, self.a_zoom_out,
-                  self.a_fit_w, self.a_fit_p, self.a_actual, self.a_dsign, self.a_dverify,
+                  self.a_fit_w, self.a_fit_p, self.a_actual, self.a_zoom_custom,
+                  self.a_dsign, self.a_dverify,
                   *self.tool_actions.values()):
             a.setEnabled(has)
         for a in (self.a_encrypt, self.a_decrypt, self.a_redact_find, self.a_redact_apply,
@@ -650,7 +661,39 @@ class MainWindow(QMainWindow):
             self.tabs.setTabText(i, t.title())
             self.tabs.setTabToolTip(i, str(t.pdf.path) if t.pdf.path else "")
         self.setWindowTitle(f"{self.tab.title()} – {APP_NAME}" if has else APP_NAME)
-        self.status_zoom.setText(f" {self.view.zoom:.0%} ")
+        self._show_zoom(self.view.zoom)
+        for name in ("zoom_box", "status_zoom"):
+            box = getattr(self, name, None)
+            if box is not None:
+                box.setEnabled(has)
+
+    # ============================================================ thu phóng
+    def _zoom_box(self, compact: bool = False) -> ZoomBox:
+        box = ZoomBox(self, compact=compact)
+        box.zoomRequested.connect(self._zoom_to)
+        box.fitRequested.connect(self._fit)
+        box.invalidInput.connect(lambda t: self.statusBar().showMessage(
+            f"Không hiểu tỉ lệ \"{t}\". Gõ số % từ 20 đến 600, vd 135.", 5000))
+        return box
+
+    def _focus_zoom_box(self) -> None:
+        box = self.zoom_box if self.zoom_box.isVisible() else self.status_zoom
+        box.setFocus()
+        box.lineEdit().selectAll()
+
+    def _zoom_to(self, z: float) -> None:
+        self.view.set_zoom(z)
+        self.view.setFocus()
+
+    def _fit(self, mode: str) -> None:
+        (self.view.fit_page if mode == FIT_PAGE else self.view.fit_width)()
+        self.view.setFocus()
+
+    def _show_zoom(self, z: float) -> None:
+        for name in ("zoom_box", "status_zoom"):
+            box = getattr(self, name, None)
+            if box is not None:
+                box.set_value(z)
 
     def _apply_permissions(self) -> None:
         """Tôn trọng quyền tác giả đặt cho file (khi chưa nhập mật khẩu chủ)."""

@@ -7,7 +7,7 @@
 | Nhóm | Chức năng |
 |---|---|
 | Nhiều tài liệu | Mỗi file một thẻ trong cùng cửa sổ; trang bắt đầu và menu *Tệp mở gần đây* (mở lại, bỏ tệp đã mất, xoá danh sách); mở lại thẻ vừa đóng (Ctrl+Shift+T); nhấp đúp file PDF trong Windows mở vào cửa sổ đang chạy; đặt làm ứng dụng mặc định cho PDF |
-| Đọc | Cuộn liên tục, phóng to/thu nhỏ (Ctrl + lăn chuột), vừa chiều rộng/vừa trang, hình thu nhỏ, tìm kiếm, mở file có mật khẩu, kéo thả file vào cửa sổ |
+| Đọc | Cuộn liên tục, phóng to/thu nhỏ (Ctrl + lăn chuột, hoặc gõ tỉ lệ % tuỳ ý trên thanh công cụ / thanh trạng thái), vừa chiều rộng/vừa trang, hình thu nhỏ, tìm kiếm, mở file có mật khẩu, kéo thả file vào cửa sổ |
 | Quản lý trang | Xoay, xoá, chèn trang trắng, nhân đôi, kéo thả sắp xếp, trích trang, chèn PDF khác, gộp nhiều file (giữ mục lục), tách theo nhóm hoặc theo số trang |
 | Chú thích | Tô sáng, gạch chân, gạch ngang (bám theo chữ), ghi chú, khung chữ nhật, vẽ tay, chèn chữ tiếng Việt, xoá chú thích |
 | Chữ ký | Thư viện chữ ký: vẽ tay, nhập từ ảnh chụp/scan (tự xoá nền) hoặc gõ tên; chèn bằng một cú bấm hoặc kéo khung; xoá chữ ký đã chèn; đổi tên, xoá chữ ký trong thư viện |
@@ -47,7 +47,7 @@ Cần Python 3.10 trở lên.
 
 1. Cài [Inno Setup 6](https://jrsoftware.org/isdl.php).
 2. Trong PowerShell (venv đã kích hoạt): `.\build_installer.bat`
-3. Kết quả: `dist_installer\PDFStudio_Setup_0.6.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
+3. Kết quả: `dist_installer\PDFStudio_Setup_1.0.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
 
 Sau khi cài: *Tệp ▸ Đặt làm ứng dụng mặc định cho PDF…* (hoặc tuỳ chọn cuối bộ cài) mở trang Settings của Windows để chọn PDF Studio làm mặc định. Windows không cho phần mềm tự đặt mình làm mặc định – bước chọn cuối do người dùng bấm.
 
@@ -165,6 +165,7 @@ PDFStudio/
 │     ├─ thumbnails.py        # hình thu nhỏ, kéo thả sắp xếp trang
 │     ├─ dialogs.py           # các hộp thoại
 │     ├─ start_page.py        # trang bắt đầu (tệp gần đây)
+│     ├─ zoom_box.py          # ô tỉ lệ thu phóng gõ được
 │     ├─ to_pdf_dialog.py     # hộp thoại Tạo PDF từ tệp khác
 │     ├─ signature_dialogs.py # bảng vẽ chữ ký, tạo và quản lý chữ ký
 │     ├─ single_instance.py   # một cửa sổ duy nhất (nhận file từ lần mở sau)
