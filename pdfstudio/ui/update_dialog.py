@@ -52,8 +52,8 @@ class UpdateDialog(QDialog):
         lay.addWidget(notes, 1)
         if can_install and rel.installable:
             mb = f" ({rel.size / 1048576:.0f} MB)" if rel.size else ""
-            hint = (f"Bấm <b>Cập nhật ngay</b> để tải bộ cài{mb}. Sau khi tải xong, PDF Studio "
-                    "sẽ đóng (hỏi lưu tài liệu nếu cần), cài đè bản mới và tự mở lại.")
+            hint = (f"Bấm <b>Cập nhật ngay</b>: PDF Studio đóng toàn bộ cửa sổ (hỏi lưu tài liệu "
+                    f"nếu cần), rồi tải bộ cài{mb}, cài đè bản mới và tự mở lại.")
         elif not can_install:
             hint = ("Bạn đang chạy từ mã nguồn: cập nhật bằng <code>git pull</code> "
                     "(hoặc GitHub Desktop → Fetch/Pull), hoặc tải bộ cài từ trang phát hành.")

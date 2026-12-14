@@ -443,7 +443,20 @@ class PdfView(QGraphicsView):
                 return f.index
         return self._frames[-1].index
 
+    def top_position(self, margin_px: float = 24.0) -> tuple[int, float]:
+        """(trang, y theo pt) của điểm gần mép trên khung nhìn – dùng để tô mục lục đang đọc."""
+        if not self._frames:
+            return 0, 0.0
+        top = self.mapToScene(self.viewport().rect().topLeft()).y() + margin_px
+        for f in self._frames:
+            r = f.rect()
+            if top <= r.bottom() + PAGE_GAP / 2:
+                return f.index, max(0.0, (top - r.top()) / max(self.zoom, 1e-6))
+        f = self._frames[-1]
+        return f.index, f.rect().height() / max(self.zoom, 1e-6)
+
     def go_to_page(self, index: int, y_offset: float = 0.0) -> None:
+        """y_offset: khoảng cách từ đỉnh trang, đơn vị cảnh (= pt × zoom)."""
         if 0 <= index < len(self._frames):
             r = self._frames[index].rect()
             self.verticalScrollBar().setValue(

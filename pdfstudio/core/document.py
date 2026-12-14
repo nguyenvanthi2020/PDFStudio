@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -18,6 +19,27 @@ class PasswordRequired(Exception):
 
 
 _uids = itertools.count(1)
+
+
+class FileLockedError(PermissionError):
+    pass
+
+
+def _replace_with_retry(tmp: str, target: Path, tries: int = 15, delay: float = 0.2) -> None:
+    """os.replace, thử lại vài lần: trên Windows file đích có thể đang bị tiến trình khác
+    (trình diệt virus, OneDrive, bản xem trước của Explorer…) giữ trong chốc lát."""
+    for i in range(tries):
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError as e:
+            if i == tries - 1:
+                raise FileLockedError(
+                    f"File “{target.name}” đang được một chương trình khác mở (trình xem PDF, "
+                    "trình duyệt, Word, khung xem trước của File Explorer…) nên không ghi đè "
+                    "được. Đóng chương trình đó rồi Lưu lại, hoặc dùng Tệp ▸ Lưu thành… để lưu "
+                    f"tên khác.\n\n({e})") from e
+            time.sleep(delay)
 
 
 class PdfDocument:
@@ -115,7 +137,7 @@ class PdfDocument:
             else:
                 self.doc.save(tmp, garbage=3, deflate=True, clean=False,
                               encryption=self._keep_encryption())
-            os.replace(tmp, target)
+            _replace_with_retry(tmp, target)
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)

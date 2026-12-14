@@ -62,3 +62,7 @@ class InstanceServer(QObject):
 
             sock.readyRead.connect(read)
             sock.disconnected.connect(sock.deleteLater)
+
+    def close(self) -> None:
+        """Thôi lắng nghe (để một bản PDF Studio khác dùng được tên kênh)."""
+        self._server.close()

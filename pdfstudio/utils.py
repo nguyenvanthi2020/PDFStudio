@@ -261,3 +261,66 @@ def tile_clip(tx: int, ty: int, scale: float, dev_w: float, dev_h: float,
     """Vùng (toạ độ trang, pt) của ô (tx, ty) ở tỉ lệ `scale` điểm ảnh/pt."""
     return (tx * tile / scale, ty * tile / scale,
             min((tx + 1) * tile, dev_w) / scale, min((ty + 1) * tile, dev_h) / scale)
+
+
+# ------------------------------------------------------------------ chế độ lật trang
+def book_spreads(n: int, double: bool, cover_alone: bool = True) -> list[tuple[int | None, int | None]]:
+    """Các cặp trang (trái, phải) khi đọc kiểu sách.
+
+    double=False: mỗi lần một trang (trang nằm ở ô 'phải', ô trái None).
+    double=True, cover_alone: trang bìa đứng riêng bên phải gáy, sau đó (2,3), (4,5)…
+    (đánh số từ 1) – giống quyển sách mở; trang cuối có thể đứng riêng bên trái.
+    """
+    if n <= 0:
+        return []
+    if not double:
+        return [(None, i) for i in range(n)]
+    out: list[tuple[int | None, int | None]] = []
+    i = 0
+    if cover_alone:
+        out.append((None, 0))
+        i = 1
+    while i < n:
+        out.append((i, i + 1 if i + 1 < n else None))
+        i += 2
+    return out
+
+
+def spread_index(spreads: list[tuple[int | None, int | None]], page: int) -> int:
+    for k, (a, b) in enumerate(spreads):
+        if page in (a, b):
+            return k
+    return 0
+
+
+def spread_geometry(left: tuple[float, float] | None, right: tuple[float, float] | None,
+                    area_w: float, area_h: float, double: bool, margin: float = 24.0
+                    ) -> tuple[float, tuple[float, float, float, float] | None,
+                               tuple[float, float, float, float] | None, float]:
+    """Vị trí hai trang trong khung (đơn vị px). Trả (tỉ lệ pt→px, ô trái, ô phải, x gáy).
+
+    Ô = (x, y, w, h). Chế độ hai trang: gáy sách luôn ở giữa khung, hai trang cùng tỉ lệ.
+    Một trang: trang nằm giữa khung (gáy = mép trái trang).
+    """
+    w_av, h_av = max(area_w - 2 * margin, 10), max(area_h - 2 * margin, 10)
+    sizes = [s for s in (left, right) if s]
+    if not sizes:
+        return 1.0, None, None, area_w / 2
+    h_max = max(h for _w, h in sizes)
+    if double:
+        half = max(left[0] if left else 0, right[0] if right else 0)   # mỗi nửa rộng bằng trang rộng nhất
+        s = min(h_av / h_max, w_av / (2 * half))
+        spine = area_w / 2
+    else:
+        w = right[0] if right else left[0]
+        s = min(h_av / h_max, w_av / w)
+        spine = (area_w - w * s) / 2
+    top = (area_h - h_max * s) / 2
+
+    def box(size, at_left: bool):
+        if not size:
+            return None
+        w, h = size[0] * s, size[1] * s
+        y = top + (h_max * s - h) / 2
+        return (spine - w, y, w, h) if at_left else (spine, y, w, h)
+    return s, box(left, True), box(right, False), spine

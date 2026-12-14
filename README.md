@@ -9,12 +9,12 @@
 | Nhiều tài liệu | Mỗi file một thẻ trong cùng cửa sổ; trang bắt đầu và menu *Tệp mở gần đây* (mở lại, bỏ tệp đã mất, xoá danh sách); mở lại thẻ vừa đóng (Ctrl+Shift+T); nhấp đúp file PDF trong Windows mở vào cửa sổ đang chạy; đặt làm ứng dụng mặc định cho PDF |
 | File nặng | Vẽ trang ở tiến trình riêng nên cửa sổ không bao giờ treo; trang khổ lớn hiện ngay ảnh xem trước rồi vẽ nét theo từng ô ở vùng đang nhìn; hình thu nhỏ chỉ vẽ trang đang thấy; tìm kiếm tài liệu dài có nút Huỷ; giới hạn bộ nhớ hoàn tác và bộ nhớ in |
 | Lớp (OCG) | Bảng *Lớp* liệt kê các lớp nội dung của bản đồ PDF (ArcGIS, QGIS, MapInfo, AutoCAD…) theo đúng nhóm lồng nhau; bật/tắt từng lớp hoặc tất cả; không bị coi là chỉnh sửa tài liệu |
-| Đọc | Cuộn liên tục, phóng to/thu nhỏ (Ctrl + lăn chuột, hoặc gõ tỉ lệ % tuỳ ý trên thanh công cụ / thanh trạng thái), vừa chiều rộng/vừa trang, hình thu nhỏ, tìm kiếm, mở file có mật khẩu, kéo thả file vào cửa sổ |
+| Đọc | Đọc kiểu lật trang như quyển sách (F5: hai trang có gáy hoặc một trang, hiệu ứng lật, toàn màn hình); khung *Mục lục* điều hướng theo dấu trang (tô mục đang đọc, tìm không dấu; tài liệu chưa có mục lục thì *Dò tiêu đề* rồi *Lưu thành dấu trang*); cuộn liên tục, phóng to/thu nhỏ (Ctrl + lăn chuột, hoặc gõ tỉ lệ % tuỳ ý trên thanh công cụ / thanh trạng thái), vừa chiều rộng/vừa trang, hình thu nhỏ, tìm kiếm, mở file có mật khẩu, kéo thả file vào cửa sổ |
 | Quản lý trang | Xoay, xoá, chèn trang trắng, nhân đôi, kéo thả sắp xếp, trích trang, chèn PDF khác, gộp nhiều file (giữ mục lục), tách theo nhóm hoặc theo số trang |
 | Chú thích | Tô sáng, gạch chân, gạch ngang (bám theo chữ), ghi chú, khung chữ nhật, vẽ tay, chèn chữ tiếng Việt, xoá chú thích |
 | Chữ ký | Thư viện chữ ký: vẽ tay, nhập từ ảnh chụp/scan (tự xoá nền) hoặc gõ tên; chèn bằng một cú bấm hoặc kéo khung; xoá chữ ký đã chèn; đổi tên, xoá chữ ký trong thư viện |
 | Chữ ký số | Ký số chuẩn PAdES bằng file chứng thư (.pfx/.p12) hoặc USB token (PKCS#11); chữ ký hiển thị (ảnh chữ ký + tên, ngày giờ, lý do) hoặc ẩn; dấu thời gian TSA; ký nhiều người nối tiếp; kiểm tra chữ ký số trong file |
-| In | Hộp thoại In riêng có xem trước trực tiếp: chọn máy in, trang (vd 1-3, 5), số bản, sắp bộ, khổ giấy, hướng, vừa khổ/kích thước thật, màu/đen trắng, in hai mặt; vẫn mở được hộp thoại in của Windows |
+| In | Máy in ảo **PDF Studio Printer**: in từ Word, Excel, trình duyệt, AutoCAD… ra PDF mở ngay trong PDF Studio (*Tệp ▸ Máy in PDF Studio Printer…* hoặc tuỳ chọn trong bộ cài). Hộp thoại In riêng có xem trước trực tiếp: chọn máy in, trang (vd 1-3, 5), số bản, sắp bộ, khổ giấy, hướng, vừa khổ/kích thước thật, màu/đen trắng, in hai mặt; vẫn mở được hộp thoại in của Windows |
 | Bảo mật | Mật khẩu mở file và giới hạn quyền (AES-256), mức bảo vệ nhanh: chống in / chống sao chép / chống chỉnh sửa / chỉ xem, dấu bản quyền (watermark), chuyển trang thành ảnh, gỡ bảo mật bằng mật khẩu chủ, che thông tin vĩnh viễn (vùng chọn, cụm từ, mẫu email/điện thoại/CCCD), xoá thông tin ẩn, xem trạng thái bảo mật |
 | Sửa chữ có sẵn | Bấm vào chữ để sửa; tìm và thay thế trên toàn tài liệu |
 | OCR | Biến PDF scan thành PDF có lớp chữ, hoặc xuất thẳng ra Word, Excel, PowerPoint, TXT (Tesseract `vie+eng` kèm sẵn), có thể bỏ qua trang đã có chữ |
@@ -51,19 +51,19 @@ Người dùng bộ cài **không cần cài gì thêm**: bộ cài đã kèm Te
 
 1. Cài [Inno Setup 6](https://jrsoftware.org/isdl.php).
 2. Trong PowerShell (venv đã kích hoạt): `.\build_installer.bat`
-3. Kết quả: `dist_installer\PDFStudio_Setup_1.1.1.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
+3. Kết quả: `dist_installer\PDFStudio_Setup_1.2.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
 
 Sau khi cài: *Tệp ▸ Đặt làm ứng dụng mặc định cho PDF…* (hoặc tuỳ chọn cuối bộ cài) mở trang Settings của Windows để chọn PDF Studio làm mặc định. Windows không cho phần mềm tự đặt mình làm mặc định – bước chọn cuối do người dùng bấm.
 
 ### Phát hành bản mới (để người dùng tự cập nhật)
 
-PDF Studio tự kiểm tra Release mới nhất trên GitHub khi khởi động (tối đa 1 lần/ngày; tắt ở *Trợ giúp ▸ Tự động kiểm tra cập nhật khi khởi động*) và bằng tay qua *Trợ giúp ▸ Kiểm tra cập nhật…*. Để bản đã cài tự tải và cài đè:
+PDF Studio tự kiểm tra Release mới nhất trên GitHub khi khởi động (tối đa 1 lần mỗi giờ; tắt ở *Trợ giúp ▸ Tự động kiểm tra cập nhật khi khởi động*) và bằng tay qua *Trợ giúp ▸ Kiểm tra cập nhật…*. Để bản đã cài tự tải và cài đè:
 
 1. Tăng số phiên bản ở `pdfstudio/__init__.py` và `installer/PDFStudio.iss`.
 2. Tạo Release với tag `v<phiên bản>` (ví dụ `v1.2.0`), **không** đánh dấu *Pre-release*.
 3. Đính kèm `PDFStudio_Setup_<phiên bản>.exe` vào Release. GitHub tự tính mã SHA-256; ứng dụng đối chiếu mã này trước khi cài.
 
-Người dùng bấm *Cập nhật ngay* → tải bộ cài → PDF Studio đóng (hỏi lưu tài liệu) → bộ cài chạy im lặng, giữ nguyên thư mục và tuỳ chọn cũ → tự mở lại. Bản chạy từ mã nguồn chỉ được báo có bản mới (cập nhật bằng `git pull`).
+Người dùng bấm *Cập nhật ngay* → PDF Studio đóng toàn bộ (hỏi lưu tài liệu) → tiến trình cập nhật riêng tải bộ cài, tắt mọi tiến trình PDF Studio còn lại → bộ cài chạy im lặng, giữ nguyên thư mục và tuỳ chọn cũ → tự mở lại. Bản chạy từ mã nguồn chỉ được báo có bản mới (cập nhật bằng `git pull`).
 
 ### Đóng gói thành .exe
 

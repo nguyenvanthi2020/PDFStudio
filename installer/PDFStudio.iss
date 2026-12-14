@@ -3,7 +3,7 @@
 ; Đầu vào: thư mục dist\PDFStudio do build_exe.bat tạo ra.
 
 #define AppName "PDF Studio"
-#define AppVersion "1.1.1"
+#define AppVersion "1.2.0"
 #define AppPublisher "Công ty Cổ phần thương mại công nghệ Xuân Mai Green"
 #define AppExe "PDFStudio.exe"
 #define ProgId "PDFStudio.Document"
@@ -39,6 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Tạo lối tắt trên màn hình nền (Desktop)"; GroupDescription: "Lối tắt:"
 Name: "ocr"; Description: "Cài kèm nhận dạng chữ OCR tiếng Việt (Tesseract)"; GroupDescription: "Thành phần:"
+Name: "printer"; Description: "Cài máy in ảo PDF Studio Printer (in từ mọi ứng dụng ra PDF; Windows sẽ hỏi quyền quản trị)"; GroupDescription: "Thành phần:"
 Name: "pdfassoc"; Description: "Đăng ký PDF Studio để mở file PDF (chọn làm mặc định trong Settings của Windows)"; GroupDescription: "Tích hợp với Windows:"
 
 [Files]
@@ -75,6 +76,8 @@ Root: HKA; Subkey: "Software\PDFStudio\Capabilities\FileAssociations"; ValueType
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "Software\PDFStudio\Capabilities"; Flags: uninsdeletevalue; Tasks: pdfassoc
 
 [Run]
+; Máy in ảo: chạy bằng tài khoản người dùng (không phải quyền quản trị của bộ cài); ứng dụng tự hỏi UAC khi cần
+Filename: "{app}\{#AppExe}"; Parameters: "--install-printer"; StatusMsg: "Đang cài máy in PDF Studio Printer…"; Flags: runasoriginaluser waituntilterminated skipifsilent; Tasks: printer
 Filename: "{app}\{#AppExe}"; Description: "Mở PDF Studio ngay"; Flags: nowait postinstall skipifsilent
 ; Khi cập nhật tự động (bộ cài chạy /SILENT từ PDF Studio): mở lại ứng dụng sau khi cài xong
 Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: WizardSilent
@@ -94,3 +97,7 @@ begin
   FixCheckList(WizardForm.TasksList);
   FixCheckList(WizardForm.RunList);
 end;
+
+[UninstallRun]
+; Gỡ máy in ảo (nếu đã cài) và dừng tiến trình theo dõi trước khi xoá tệp
+Filename: "{app}\{#AppExe}"; Parameters: "--uninstall-printer"; Flags: waituntilterminated; RunOnceId: "RemovePrinter"

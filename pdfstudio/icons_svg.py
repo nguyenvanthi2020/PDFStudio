@@ -64,6 +64,11 @@ ICONS: dict[str, str] = {
     "update": f'<path d="M20 11a8 8 0 0 0-14.6-4.5 M4 5v4h4"/>'
               f'<path d="M4 13a8 8 0 0 0 14.6 4.5 M20 19v-4h-4"/>'
               f'<path d="M12 8v5 M10 11l2 2 2-2" stroke="{GREEN}"/>',
+    "outline": '<path d="M4 5h2 M9 5h11 M6 10h2 M11 10h9 M6 15h2 M11 15h9 M4 20h2 M9 20h11"/>',
+    "flip": '<path d="M12 6c-2-1.5-5-2-8-1.5V19c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V4.5c-3-.5-6 0-8 1.5z"/>'
+            f'<path d="M12 6v14.5"/><path d="M15 9.5c1.2-.4 2.4-.5 3.5-.4" stroke="{BLUE}"/>',
+    "printer_pdf": '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/>'
+                   f'<path d="M7 14h10v7H7z" stroke="{RED}"/><path d="M9.5 17.5h5" stroke="{RED}"/>',
     "image": '<rect x="3" y="4" width="18" height="16" rx="2"/>'
              f'<circle cx="8.5" cy="9.5" r="1.8" stroke="{AMBER}"/>'
              '<path d="M21 16l-5-5-9 9"/>',

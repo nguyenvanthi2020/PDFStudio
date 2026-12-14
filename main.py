@@ -15,10 +15,18 @@ import sys
 def main() -> int:
     # Nhập Qt bên trong hàm: tiến trình vẽ trang (multiprocessing) cũng nạp file này
     # nhưng không cần Qt.
+    if "--printer-watch" in sys.argv or "--install-printer" in sys.argv \
+            or "--uninstall-printer" in sys.argv:
+        from pdfstudio import printer
+        return printer.watch_forever() if "--printer-watch" in sys.argv else printer.cli(sys.argv)
     from PySide6.QtWidgets import QApplication
 
     from pdfstudio import APP_NAME
     from pdfstudio.ipc import pdf_args
+
+    if "--update" in sys.argv:          # tiến trình cập nhật (sau khi cửa sổ chính đã đóng)
+        from pdfstudio.ui.update_runner import run_update_mode
+        return run_update_mode(sys.argv)
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)

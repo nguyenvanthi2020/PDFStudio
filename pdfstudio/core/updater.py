@@ -26,11 +26,12 @@ REPO = "nguyenvanthi2020/PDFStudio"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 ASSET_RE = re.compile(r"^PDFStudio_Setup_.*\.exe$", re.I)
-CHECK_INTERVAL_H = 24
+CHECK_INTERVAL_H = 1          # kiểm tra mỗi lần mở, nhưng không quá 1 lần/giờ
 
 # Tham số chạy bộ cài Inno Setup khi cập nhật: chạy im lặng, chỉ hiện thanh tiến trình,
-# đóng PDF Studio nếu còn mở; [Run] … Check: WizardSilent trong PDFStudio.iss mở lại ứng dụng.
-INSTALLER_ARGS = ["/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]
+# đóng hẳn mọi PDF Studio còn chạy; [Run] … Check: WizardSilent trong PDFStudio.iss mở lại ứng dụng.
+INSTALLER_ARGS = ["/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+                  "/FORCECLOSEAPPLICATIONS"]
 
 Progress = Callable[[int, int, str], None]
 Cancelled = Callable[[], bool]

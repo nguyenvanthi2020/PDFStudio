@@ -91,8 +91,12 @@ def serve(req_conn, resp_conn) -> None:
             close_client(client)
             try:
                 kind, value = source
-                doc = (fitz.open(value) if kind == "path"
-                       else fitz.open(stream=value, filetype="pdf"))
+                if kind == "path":
+                    # Đọc hết vào bộ nhớ rồi đóng file ngay: giữ file mở trên Windows sẽ làm
+                    # cửa sổ chính không ghi đè được khi Lưu (WinError 5 Access is denied).
+                    with open(value, "rb") as fh:
+                        value = fh.read()
+                doc = fitz.open(stream=value, filetype="pdf")
                 if doc.needs_pass and not (password and doc.authenticate(password)):
                     doc.close()
                     raise RuntimeError("Tài liệu cần mật khẩu")

@@ -211,3 +211,85 @@ def test_tests_do_not_touch_real_settings(app):
     w = MainWindow()
     assert w.settings.fileName().endswith(".ini")
     w.close()
+
+
+def _pdf_with_toc(path, n=6):
+    d = fitz.open()
+    for i in range(n):
+        d.new_page().insert_text((72, 72), f"Trang {i + 1}")
+    d.set_toc([[1, "Mo dau", 1], [2, "Muc tieu", 2], [1, "Phan 1", 3], [2, "Du lieu", 5]])
+    d.save(path)
+    return str(path)
+
+
+def test_outline_panel(app, tmp_path):
+    from pdfstudio.ui.outline_panel import fold
+    assert fold("Mục Tiêu Đất") == "muc tieu dat"
+    w = MainWindow()
+    w.open_file(_pdf_with_toc(tmp_path / "toc.pdf"))
+    ol = w.outline
+    assert len(ol.entries) == 4 and ol.tree.topLevelItemCount() == 2 and not ol.detected
+    assert not w.outline_dock.isHidden()
+    jumped = []
+    ol.entryActivated.connect(lambda p, y: jumped.append(p))
+    ol._on_click(ol._items[3])
+    assert jumped == [4]
+    ol.highlight(3)                               # đang đọc trang 4 → mục "Phan 1"
+    assert ol.tree.currentItem().text(0) == "Phan 1"
+    ol.search.setText("du lieu")
+    vis = [it.text(0) for it in ol._items if not it.isHidden()]
+    assert vis == ["Phan 1", "Du lieu"]
+    w.open_file(_pdf(tmp_path / "plain.pdf", 2))  # không có mục lục → nút Dò tiêu đề
+    assert w.outline.entries == [] and not w.outline.btn_detect.isHidden()
+    from pdfstudio.core.outline import Entry
+    w.tab.detected_outline = [Entry(1, "A", 0, 10.0), Entry(2, "B", 1, 0.0)]
+    w._refresh_outline()
+    assert w.outline.detected and not w.outline.btn_save.isHidden()
+    w.save_outline()
+    assert len(w.pdf.doc.get_toc()) == 2 and w.pdf.modified and not w.outline.detected
+    w.undo()
+    assert w.pdf.doc.get_toc() == []
+    w.pdf.modified = False                     # không để hộp thoại "Lưu lại?" chặn kiểm thử
+    w.close()
+
+
+def test_flip_view(app, tmp_path):
+    from pdfstudio.ui.flip_view import FlipView
+    from pdfstudio.core.document import PdfDocument
+    pdf = PdfDocument()
+    pdf.open(_pdf(tmp_path / "f.pdf", 5))
+    v = FlipView(pdf, None, start_page=3, double=True)
+    v.resize(900, 600)
+    assert v.spreads[v.k] == (3, 4) and v.label.text() == "Trang 4–5 / 5"
+    v.prev()
+    assert v.spreads[v.k] == (1, 2)
+    v._t = 0.3                                  # vẽ giữa hiệu ứng lật (không lỗi)
+    v.book.grab()
+    v._t = 0.8
+    v.book.grab()
+    v.anim.stop()
+    v._anim_done()
+    v.set_double(False)
+    assert v.spreads[v.k] == (None, 1) and v.label.text() == "Trang 2 / 5"
+    v.request_images()
+    for _ in range(10):
+        app.processEvents()
+    assert 1 in v._cache                        # vẽ tại chỗ khi không có tiến trình vẽ
+    v.next()
+    v.last()
+    assert v.current_page == 4
+    got = []
+    v.closed.connect(got.append)
+    v.close()
+    assert got == [4]
+    pdf.close()
+
+
+def test_update_release_roundtrip(app, tmp_path):
+    from pdfstudio.core.updater import Release
+    from pdfstudio.ui import update_runner as ur
+    rel = Release("1.2.0", "v1.2.0", "PDF Studio 1.2.0", "## Mới", "https://x", "PDFStudio_Setup_1.2.0.exe",
+                  "https://x/a.exe", 123, "ab" * 32, "2026-12-20")
+    f = ur.write_release(rel, tmp_path / "u")
+    assert ur.read_release(f) == rel
+    assert ur.wait_pid(0) is True

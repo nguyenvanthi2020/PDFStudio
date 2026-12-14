@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import pymupdf as fitz  # PyMuPDF
-from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QSize, QStandardPaths, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QTabWidget,
@@ -18,6 +18,7 @@ from .. import APP_NAME, __version__
 from ..core import annotations as ann
 from ..core import convert, ocr, ocr_export, text_edit
 from ..core import layers as layer_ops
+from ..core import outline as outline_ops
 from ..core import to_pdf as tp
 from ..core import updater
 from ..core import digital_sign as ds
@@ -42,6 +43,8 @@ from .security_dialogs import (AboutDialog, DefaultAppDialog, EncryptDialog,
 from .signature_dialogs import SignatureCreateDialog, SignatureManagerDialog
 from .start_page import StartPage
 from .layers_panel import LayersPanel
+from .flip_view import FlipView
+from .outline_panel import OutlinePanel
 from .render_service import RenderClient, RenderService
 from .thumbnails import ThumbnailPanel
 from .zoom_box import ZoomBox
@@ -80,6 +83,9 @@ class DocumentTab(QWidget):
         self.search_hits: list[tuple[int, fitz.Rect]] = []
         self.search_pos = -1
         self.last_query: str | None = None
+        self.detected_outline: list | None = None      # mục lục dò tự động (chưa lưu vào file)
+        self.outline_source = "headings"                # 'links' (trang MỤC LỤC) | 'headings'
+        self.outline_job = None                         # luồng nền đang lấy mục lục
 
     def _preview_key(self, page: int) -> str | None:
         """Khoá ảnh xem trước lưu trên đĩa (chỉ cho tài liệu đã lưu, chưa sửa)."""
@@ -109,6 +115,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.settings = app_settings()
+        self._outline_timer = QTimer(self, singleShot=True, interval=120)
+        self._outline_timer.timeout.connect(lambda: self._sync_outline())
         self._children: list[CompareWindow] = []
         data_dir = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
         self.sig_store = SignatureStore(Path(data_dir) / "signatures")
@@ -144,14 +152,25 @@ class MainWindow(QMainWindow):
         dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self.tabifyDockWidget(self.thumb_dock, dock)
-        self.thumb_dock.raise_()
         self.layers_dock = dock
+        self.outline = OutlinePanel()
+        self.outline.entryActivated.connect(self._on_outline_entry)
+        self.outline.detectRequested.connect(self.detect_outline)
+        self.outline.saveRequested.connect(self.save_outline)
+        dock = QDockWidget("Mục lục", self)
+        dock.setObjectName("outline")
+        dock.setWidget(self.outline)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.tabifyDockWidget(self.thumb_dock, dock)
+        self.outline_dock = dock
+        self.thumb_dock.raise_()
         # Khung Trang/Lớp chỉ hiện khi có tài liệu; nhớ lựa chọn bật/tắt của người dùng
         self._dock_want = {
             d: str(self.settings.value(f"dock/{d.objectName()}", True)).lower() not in ("false", "0")
-            for d in (self.thumb_dock, self.layers_dock)}
+            for d in self._side_docks}
         self._docks_sized = False
-        for d in (self.thumb_dock, self.layers_dock):
+        for d in self._side_docks:
             d.hide()
             d.installEventFilter(self)          # bấm × trên khung = người dùng tắt khung đó
 
@@ -183,7 +202,9 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geo)
         self._update_ui()
         self._checker: UpdateChecker | None = None
-        self._pending_installer: str | None = None
+        self._pending_update = None
+        if not os.environ.get("PDFSTUDIO_NO_UPDATE_CHECK"):      # cũng tắt trong kiểm thử
+            QTimer.singleShot(3000, self._ensure_printer_watcher)
         if self._auto_update_enabled() and not os.environ.get("PDFSTUDIO_NO_UPDATE_CHECK"):
             QTimer.singleShot(5000, lambda: self.check_updates(manual=False))
 
@@ -218,6 +239,9 @@ class MainWindow(QMainWindow):
         self.a_preview = A("Xem trước khi in…",
                            lambda: print_preview(self, self.pdf, self.view.current_page()),
                            ico="print_preview")
+        self.a_printer = A("Máy in PDF Studio Printer…", self.printer_setup, ico="printer_pdf",
+                           tip="Cài máy in ảo: in từ Word, Excel, trình duyệt… ra PDF mở ngay "
+                               "trong PDF Studio")
         self.a_default_app = A("Đặt làm ứng dụng mặc định cho PDF…",
                                lambda: DefaultAppDialog(self).exec(), ico="settings_app")
         self.a_quit = A("Thoát", self.close, QKeySequence.Quit)
@@ -261,6 +285,8 @@ class MainWindow(QMainWindow):
         self.a_help = A("Hướng dẫn sử dụng", self.show_help, QKeySequence.HelpContents, ico="help",
                         tip="Mở tài liệu hướng dẫn sử dụng")
         self.a_about = A("Giới thiệu", self.about, ico="info")
+        self.a_flip = A("Đọc kiểu lật trang", self.flip_view, "F5", ico="flip",
+                        tip="Xem tài liệu như quyển sách: một hoặc hai trang, lật từng trang (F5)")
         self.a_update = A("Kiểm tra cập nhật…", lambda: self.check_updates(manual=True), ico="update",
                           tip="Kiểm tra phiên bản mới trên GitHub")
         self.a_auto_update = QAction("Tự động kiểm tra cập nhật khi khởi động", self)
@@ -355,7 +381,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         for a in (self.a_save, self.a_save_as, None, self.a_print, self.a_preview,
                   None, self.a_merge, self.a_split, self.a_insert_pdf, None,
-                  self.a_default_app, None, self.a_close, self.a_quit):
+                  self.a_printer, self.a_default_app, None, self.a_close, self.a_quit):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Sửa")
         for a in (self.a_undo, self.a_redo, None, self.a_find, self.a_replace):
@@ -380,10 +406,18 @@ class MainWindow(QMainWindow):
         for a in (self.a_zoom_in, self.a_zoom_out, self.a_actual, self.a_fit_w, self.a_fit_p,
                   self.a_zoom_custom):
             m.addAction(a)
-        for d in (self.thumb_dock, self.layers_dock):
+        for d in self._side_docks:
             d.toggleViewAction().triggered.connect(
                 lambda on, d=d: self._set_dock_wanted(d, on))
+        m.addSeparator()
+        m.addAction(self.a_flip)
+        m.addSeparator()
         m.addAction(self.thumb_dock.toggleViewAction())
+        a = self.outline_dock.toggleViewAction()
+        a.setText("Mục lục (điều hướng)")
+        a.setIcon(icon("outline"))
+        a.setShortcut("Ctrl+Shift+O")
+        m.addAction(a)
         a = self.layers_dock.toggleViewAction()
         a.setText("Lớp (hiện/ẩn lớp nội dung)")
         a.setIcon(icon("layers"))
@@ -410,7 +444,7 @@ class MainWindow(QMainWindow):
         tb.setIconSize(QSize(22, 22))
         self.addToolBar(tb)
         for a in (self.a_open, self.a_save, self.a_print, None, self.a_undo, self.a_redo, None,
-                  self.a_zoom_out, "zoom", self.a_zoom_in, self.a_fit_w, self.a_fit_p, None):
+                  self.a_zoom_out, "zoom", self.a_zoom_in, self.a_fit_w, self.a_fit_p, self.a_flip, None):
             if a is None:
                 tb.addSeparator()
             elif a == "zoom":
@@ -501,6 +535,8 @@ class MainWindow(QMainWindow):
         v.inkDrawn.connect(self._on_ink)
         v.toolCancelled.connect(lambda: self.set_tool(Tool.HAND))
         v.currentPageChanged.connect(self._on_page_changed)
+        v.verticalScrollBar().valueChanged.connect(
+            lambda _v, t=tab: self._outline_timer.start() if t is self.tab else None)
         v.renderBusy.connect(lambda b, t=tab: self.status_busy.setVisible(b) if t is self.tab else None)
         v.zoomChanged.connect(lambda z, t=tab: self._show_zoom(z) if t is self.tab else None)
         st = tab.start
@@ -534,6 +570,7 @@ class MainWindow(QMainWindow):
         self.status_busy.setVisible(self.view._busy)
         self.thumbs.rebuild()
         self._refresh_layers()
+        self._refresh_outline()
         self._update_ui()
         self._on_page_changed(self.view.current_page())
 
@@ -551,6 +588,8 @@ class MainWindow(QMainWindow):
         if tab.pdf.path is not None and Path(tab.pdf.path).is_file():
             self._closed.append(str(tab.pdf.path))
             del self._closed[:-20]
+        if tab.outline_job is not None:
+            tab.outline_job.cancel()
         tab.pdf.close()
         tab.client.close()
         if self.tabs.count() > 1:
@@ -723,7 +762,7 @@ class MainWindow(QMainWindow):
     def _sync_docks(self, has_doc: bool) -> None:
         """Ẩn khung Trang/Lớp khi chưa mở tài liệu; hiện lại (đúng độ rộng đã lưu) khi mở."""
         shown = False
-        for d in (self.thumb_dock, self.layers_dock):
+        for d in self._side_docks:
             d.toggleViewAction().setEnabled(has_doc)
             want = has_doc and self._dock_want.get(d, True)
             if d.isHidden() == want:          # cần đổi trạng thái
@@ -745,7 +784,7 @@ class MainWindow(QMainWindow):
                   self.a_find, self.a_replace, self.a_rot_l, self.a_rot_r, self.a_del_page,
                   self.a_blank, self.a_dup, self.a_extract, self.a_word, self.a_excel,
                   self.a_images, self.a_text, self.a_pptx, self.a_ocr, self.a_zoom_in, self.a_zoom_out,
-                  self.a_fit_w, self.a_fit_p, self.a_actual, self.a_zoom_custom,
+                  self.a_fit_w, self.a_fit_p, self.a_actual, self.a_zoom_custom, self.a_flip,
                   self.a_dsign, self.a_dverify,
                   *self.tool_actions.values()):
             a.setEnabled(has)
@@ -846,13 +885,149 @@ class MainWindow(QMainWindow):
         self.page_box.setValue(p + 1)
         self.page_box.blockSignals(False)
         self.status_page.setText(f" Trang {p + 1}/{self.pdf.page_count} ")
+        self._sync_outline()
         self.thumbs.set_current(p)
 
     def _after_structure_change(self) -> None:
         self.view.reload()
         self.thumbs.rebuild()
         self._refresh_layers()
+        self._refresh_outline()
         self._update_ui()
+
+    # ============================================================ mục lục
+    @property
+    def _side_docks(self) -> tuple:
+        return (self.thumb_dock, self.outline_dock, self.layers_dock)
+
+    def _refresh_outline(self) -> None:
+        if not self.pdf.is_open:
+            self.outline.set_entries([], has_doc=False)
+            return
+        tab = self.tab
+        flat = outline_ops.read_toc(self.pdf.doc)
+        if flat:
+            tab.detected_outline = None
+            self.outline.set_entries(flat)
+        elif tab.detected_outline:
+            self.outline.set_entries(tab.detected_outline, detected=True, source=tab.outline_source)
+        elif tab.detected_outline is None:          # chưa thử → tự lấy ở luồng nền
+            self.outline.set_loading()
+            self._auto_outline(tab)
+            return
+        else:                                       # đã thử, không có gì
+            self.outline.set_entries([])
+        self._sync_outline()
+
+    def _auto_outline(self, tab) -> None:
+        """Tài liệu chưa có dấu trang: lấy mục lục từ trang MỤC LỤC (liên kết) hoặc dò tiêu đề."""
+        if tab.outline_job is not None or not tab.pdf.is_open \
+                or os.environ.get("PDFSTUDIO_NO_AUTO_OUTLINE"):
+            if not tab.outline_job:
+                tab.detected_outline = []
+                self.outline.set_entries([])
+            return
+        src, is_tmp = tab.pdf.source_path_for_processing()
+        job = _OutlineJob(src, self)
+        tab.outline_job = job
+
+        def done(flat, source) -> None:
+            _cleanup(src, is_tmp)
+            tab.outline_job = None
+            if not tab.pdf.is_open or tab.detected_outline:   # đóng thẻ / đã bấm Dò tiêu đề
+                return
+            tab.detected_outline = flat or []
+            tab.outline_source = source
+            if tab is self.tab:
+                self._refresh_outline()
+        job.finishedWith.connect(done)
+        job.finished.connect(job.deleteLater)
+        job.start()
+
+    def _sync_outline(self) -> None:
+        """Tô mục đang đọc theo vị trí mép trên của khung xem."""
+        if self.pdf.is_open and self.outline.entries:
+            page, y = self.view.top_position()
+            self.outline.highlight(page, y)
+
+    # ============================================================ máy in ảo
+    def printer_setup(self) -> None:
+        from .printer_dialog import PrinterDialog
+        PrinterDialog(self).exec()
+
+    def _ensure_printer_watcher(self) -> None:
+        """Máy in đã cài → bảo đảm tiến trình theo dõi đang chạy (tự thoát nếu đã có)."""
+        from .. import printer
+        try:
+            if printer.is_installed():
+                printer.start_watcher()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def flip_view(self) -> None:
+        if not self.pdf.is_open or self.pdf.page_count == 0:
+            return
+        tab = self.tab
+        double = str(self.settings.value("flip/double", True)).lower() not in ("false", "0")
+        w = FlipView(self.pdf, tab.client, self.view.current_page(), self, double=double)
+        w.setWindowIcon(self.windowIcon())
+        w.setWindowModality(Qt.ApplicationModal)     # không sửa tài liệu khi đang đọc lật trang
+
+        def closed(page: int) -> None:
+            self.settings.setValue("flip/double", w.double)
+            if tab is self.tab:
+                self.view.go_to_page(page)
+        w.closed.connect(closed)
+        w.showMaximized()
+        w.request_images()
+
+    def _on_outline_entry(self, page: int, y: float) -> None:
+        if self.pdf.is_open and 0 <= page < self.pdf.page_count:
+            # y theo pt → đơn vị cảnh của khung xem (pt × zoom); chừa một chút phía trên tiêu đề
+            self.view.go_to_page(page, max(0.0, y - 6) * self.view.zoom)
+
+    def detect_outline(self) -> None:
+        if not self.pdf.is_open:
+            return
+        src, is_tmp = self.pdf.source_path_for_processing()
+        tab = self.tab
+
+        def done(flat) -> None:
+            _cleanup(src, is_tmp)
+            tab.detected_outline = flat or []
+            tab.outline_source = "headings"
+            if tab is self.tab:
+                self._refresh_outline()
+                self.outline_dock.show()
+                self.outline_dock.raise_()
+            if not flat:
+                QMessageBox.information(
+                    self, "Dò tiêu đề",
+                    "Không tìm thấy dòng nào giống tiêu đề (chữ đậm/cỡ lớn, có đánh số hoặc "
+                    "PHẦN, CHƯƠNG…). Tài liệu scan cần chạy OCR trước.")
+            else:
+                self.statusBar().showMessage(f"Đã dò được {len(flat)} mục", 5000)
+
+        def fail(m: str) -> None:
+            _cleanup(src, is_tmp)
+            self._error(m, "Dò tiêu đề thất bại")
+
+        run_task(self, "Đang dò tiêu đề…", outline_ops.detect_headings_file, done, fail, path=src)
+
+    def save_outline(self) -> None:
+        flat = self.tab.detected_outline
+        if not (self.pdf.is_open and flat):
+            return
+        self.pdf.checkpoint()
+        try:
+            n = outline_ops.save_as_bookmarks(self.pdf.doc, flat)
+        except Exception as e:  # noqa: BLE001
+            self.pdf.undo()
+            self._error(f"Không ghi được mục lục:\n{e}")
+            return
+        self._refresh_outline()            # dấu trang đã ghi được ưu tiên; danh sách dò giữ cho Hoàn tác
+        self._update_ui()
+        self.statusBar().showMessage(f"Đã ghi {n} dấu trang – lưu file để giữ lại", 6000)
 
     # ============================================================ lớp nội dung
     def _refresh_layers(self) -> None:
@@ -956,6 +1131,8 @@ class MainWindow(QMainWindow):
         self.view.reload(keep_position=False)
         self.thumbs.rebuild()
         self._refresh_layers()
+        self.tab.detected_outline = None
+        self._refresh_outline()
         self._update_ui()
         self._on_page_changed(0)
         n_layers = sum(1 for lay in layer_ops.list_layers(self.pdf.doc) if lay.kind != "label")
@@ -1033,17 +1210,27 @@ class MainWindow(QMainWindow):
         if self.thumb_dock.isVisible():
             self.settings.setValue("dock/width", self.thumb_dock.width())
         for i in range(self.tabs.count()):
-            self.tabs.widget(i).client.close()
-            self.tabs.widget(i).pdf.close()
+            t = self.tabs.widget(i)
+            if t.outline_job is not None:
+                t.outline_job.cancel()
+                t.outline_job.wait(3000)
+            t.client.close()
+            t.pdf.close()
         RenderService.instance().shutdown()
         if self._checker is not None:
             self._checker.wait(2000)
         e.accept()
-        if self._pending_installer:
+        if self._pending_update is not None:
+            from .update_runner import spawn_updater
+            for w in QApplication.topLevelWidgets():       # cửa sổ So sánh, Hướng dẫn…
+                if w is not self and w.isVisible():
+                    w.close()
+            dest = Path(QStandardPaths.writableLocation(QStandardPaths.TempLocation))
             try:
-                updater.launch_installer(self._pending_installer)
+                spawn_updater(self._pending_update, str(dest / "PDFStudio_update"))
             except OSError as err:
-                QMessageBox.critical(None, "Cập nhật", f"Không chạy được bộ cài:\n{err}")
+                QMessageBox.critical(None, "Cập nhật", f"Không chạy được trình cập nhật:\n{err}")
+            QTimer.singleShot(0, QApplication.quit)
 
     def dragEnterEvent(self, e) -> None:
         if e.mimeData().hasUrls():
@@ -1760,7 +1947,7 @@ class MainWindow(QMainWindow):
         return str(self.settings.value("update/auto", True)).lower() not in ("false", "0")
 
     def check_updates(self, manual: bool = True) -> None:
-        """manual=False: kiểm tra nền lúc khởi động, tối đa 1 lần/ngày, im lặng khi không có gì mới."""
+        """manual=False: kiểm tra nền lúc khởi động (không quá 1 lần/giờ), im lặng khi không có gì mới."""
         import time
         if self._checker is not None and self._checker.isRunning():
             return
@@ -1813,29 +2000,59 @@ class MainWindow(QMainWindow):
             from PySide6.QtGui import QDesktopServices
             QDesktopServices.openUrl(QUrl(rel.page_url))
         elif dlg.choice == "install":
-            self._download_update(rel)
+            self._install_update(rel)
 
-    def _download_update(self, rel) -> None:
-        dest = Path(QStandardPaths.writableLocation(QStandardPaths.TempLocation)) / "PDFStudio_update"
-
-        def done(path: str) -> None:
-            if QMessageBox.question(
-                    self, "Sẵn sàng cập nhật",
-                    f"Đã tải xong PDF Studio {rel.version}.\n\nĐóng PDF Studio và cài đặt ngay? "
-                    "Ứng dụng sẽ hỏi lưu các tài liệu chưa lưu, rồi tự mở lại sau khi cài xong.",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
-                self.statusBar().showMessage(f"Bộ cài đã tải về: {path}", 15000)
-                return
-            self._pending_installer = path
-            if not self.close():            # người dùng huỷ ở bước hỏi lưu
-                self._pending_installer = None
-
-        run_task(self, "Đang tải bản cập nhật…", updater.download, done,
-                 lambda m: self._error(m, "Tải bản cập nhật thất bại"), rel=rel, dest_dir=str(dest))
+    def _install_update(self, rel) -> None:
+        """Đóng toàn bộ PDF Studio (hỏi lưu tài liệu), rồi tiến trình cập nhật riêng tải và cài."""
+        if QMessageBox.question(
+                self, "Cập nhật PDF Studio",
+                f"Để cập nhật lên {rel.version}, PDF Studio sẽ đóng toàn bộ cửa sổ và tài liệu "
+                "(hỏi lưu những tài liệu chưa lưu), sau đó tải và cài bản mới, xong tự mở lại.\n\n"
+                "Tiếp tục?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        self._pending_update = rel
+        if not self.close():                # người dùng huỷ ở bước hỏi lưu
+            self._pending_update = None
 
     def about(self) -> None:
         from PySide6 import __version__ as qt_version
         AboutDialog(self, extra=f"PyMuPDF {fitz.VersionBind} · PySide6 {qt_version}").exec()
+
+
+class _OutlineJob(QThread):
+    """Lấy mục lục cho tài liệu chưa có dấu trang ở một TIẾN TRÌNH riêng (PyMuPDF không an toàn
+    khi nhiều luồng cùng dùng; trang bản đồ nặng cũng không làm chậm cửa sổ). Không hiện hộp
+    tiến trình; huỷ được khi đóng thẻ/cửa sổ."""
+
+    finishedWith = Signal(object, str)
+    TIMEOUT_S = 180
+
+    def __init__(self, path: str, parent=None) -> None:
+        super().__init__(parent)
+        self.path = path
+        self._stop = False
+
+    def cancel(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:
+        import multiprocessing as mp
+        import time
+        flat, source = [], "headings"
+        try:
+            with mp.get_context("spawn").Pool(1) as pool:
+                res = pool.apply_async(outline_ops.auto_outline_file, (self.path,))
+                t0 = time.monotonic()
+                while not self._stop and time.monotonic() - t0 < self.TIMEOUT_S:
+                    try:
+                        flat, source = res.get(timeout=0.25)
+                        break
+                    except mp.TimeoutError:
+                        continue
+                # thoát khối with → pool.terminate(): dừng tiến trình con nếu còn chạy
+        except Exception:  # noqa: BLE001
+            flat, source = [], "headings"
+        self.finishedWith.emit(flat, source)
 
 
 class _Abort(Exception):
