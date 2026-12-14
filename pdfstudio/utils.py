@@ -151,6 +151,40 @@ def should_rotate(page_w: float, page_h: float, paper_w: float, paper_h: float) 
     return (page_w > page_h) != (paper_w > paper_h) and abs(page_w - page_h) > 1
 
 
+def place_on_paper(page_w: float, page_h: float, box_w: float, box_h: float,
+                   auto_rotate: bool = True, fit: bool = True, unit: float = 1.0
+                   ) -> tuple[bool, float, float, float, float]:
+    """Vị trí trang PDF trên vùng in của tờ giấy → (xoay_90, x, y, w, h).
+
+    Dùng chung cho xem trước và bản in thật để hai bên luôn giống nhau.
+    fit=False: kích thước thật (1 pt PDF = `unit` đơn vị của vùng in), căn giữa.
+    """
+    rotate = auto_rotate and should_rotate(page_w, page_h, box_w, box_h)
+    if rotate:
+        page_w, page_h = page_h, page_w
+    if fit:
+        x, y, w, h = fit_rect(page_w, page_h, box_w, box_h)
+    else:
+        w, h = page_w * unit, page_h * unit
+        x, y = max(0.0, (box_w - w) / 2), max(0.0, (box_h - h) / 2)
+    return rotate, x, y, w, h
+
+
+def expand_copies(pages: list[int], copies: int, collate: bool = True) -> list[int]:
+    """Thứ tự trang khi tự in nhiều bản: sắp bộ 1,2,3,1,2,3 hoặc không sắp bộ 1,1,2,2,3,3."""
+    copies = max(1, int(copies))
+    if collate:
+        return list(pages) * copies
+    return [p for p in pages for _ in range(copies)]
+
+
+def same_paper(page_w: float, page_h: float, paper_w: float, paper_h: float,
+               tol: float = 4.0) -> bool:
+    """Trang PDF có cùng khổ giấy (bất kể dọc/ngang) không, sai số `tol` pt."""
+    a, b = sorted((page_w, page_h)), sorted((paper_w, paper_h))
+    return abs(a[0] - b[0]) <= tol and abs(a[1] - b[1]) <= tol
+
+
 def pages_for_print(mode: str, page_count: int, current: int = 0,
                     from_page: int = 0, to_page: int = 0, ranges: str = "") -> list[int]:
     """Danh sách trang (0-based) cần in.

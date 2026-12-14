@@ -38,3 +38,32 @@ def test_print_to_pdf(app, tmp_path):
     with fitz.open(out) as r:
         assert r.page_count == 2
         assert len(r[1].get_images()) == 1       # trang ngang được in thành ảnh
+
+
+def test_print_dialog_preview(app, tmp_path):
+    from pdfstudio.ui.printing import PrintDialog
+
+    src = fitz.open()
+    src.new_page()
+    src.new_page(width=842, height=595)
+    src.new_page()
+    p = tmp_path / "xt.pdf"
+    src.save(p)
+    d = PdfDocument()
+    d.open(p)
+    dlg = PrintDialog(d, current_page=1, max_dpi=300)
+    dlg._refresh()
+    assert dlg.selected_pages() == [0, 1, 2]
+    dlg.rb_custom.setChecked(True)
+    dlg.ed_pages.setText("2-3")
+    dlg._refresh()
+    assert dlg._pages == [1, 2]
+    assert dlg.preview.image is not None               # có ảnh xem trước
+    dlg.sp_copies.setValue(2)
+    dlg._refresh()
+    assert "2 trang × 2 bản" in dlg.lb_summary.text()
+    dlg.ed_pages.setText("9")                         # ngoài phạm vi → báo lỗi, không cho in
+    dlg._refresh()
+    assert not dlg.bt_print.isEnabled()
+    dlg.close()
+    d.close()

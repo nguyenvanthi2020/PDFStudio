@@ -262,3 +262,19 @@ def test_parse_zoom():
     for bad in ("", "abc", "-50", "0", None):
         assert parse_zoom(bad) is None
     assert zoom_label(1.25) == "125%" and zoom_label(0.875) == "87,5%"
+
+
+def test_print_layout_helpers():
+    from pdfstudio.utils import expand_copies, place_on_paper, same_paper
+
+    # trang ngang trên giấy dọc: xoay rồi vừa khung
+    rot, x, y, w, h = place_on_paper(842, 595, 559, 806)
+    assert rot and abs(w - 559) < 1e-6
+    rot, *_ = place_on_paper(842, 595, 559, 806, auto_rotate=False)
+    assert not rot
+    # kích thước thật: 1 pt = unit
+    rot, x, y, w, h = place_on_paper(100, 200, 600, 800, fit=False, unit=2)
+    assert (w, h) == (200, 400) and (x, y) == (200, 200)
+    assert expand_copies([0, 1], 2) == [0, 1, 0, 1]
+    assert expand_copies([0, 1], 2, collate=False) == [0, 0, 1, 1]
+    assert same_paper(842, 595, 595.28, 841.89) and not same_paper(612, 792, 595, 842)

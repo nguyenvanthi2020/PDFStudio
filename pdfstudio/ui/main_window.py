@@ -158,7 +158,8 @@ class MainWindow(QMainWindow):
         self.a_insert_pdf = A("Chèn PDF khác vào sau trang hiện tại…", self.insert_pdf, ico="insert_pdf")
         self.a_print = A("In…", lambda: print_document(self, self.pdf, self.view.current_page()),
                          QKeySequence.Print, ico="print")
-        self.a_preview = A("Xem trước khi in…", lambda: print_preview(self, self.pdf),
+        self.a_preview = A("Xem trước khi in…",
+                           lambda: print_preview(self, self.pdf, self.view.current_page()),
                            ico="print_preview")
         self.a_default_app = A("Đặt làm ứng dụng mặc định cho PDF…",
                                lambda: DefaultAppDialog(self).exec(), ico="settings_app")
