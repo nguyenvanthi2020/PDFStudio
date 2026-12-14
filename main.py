@@ -8,15 +8,18 @@ thẻ) thay vì bật thêm cửa sổ mới – đúng hành vi khi nhấp đú
 Thêm --new-window để luôn mở cửa sổ riêng.
 """
 
+import multiprocessing
 import sys
-
-from PySide6.QtWidgets import QApplication
-
-from pdfstudio import APP_NAME
-from pdfstudio.ipc import pdf_args
 
 
 def main() -> int:
+    # Nhập Qt bên trong hàm: tiến trình vẽ trang (multiprocessing) cũng nạp file này
+    # nhưng không cần Qt.
+    from PySide6.QtWidgets import QApplication
+
+    from pdfstudio import APP_NAME
+    from pdfstudio.ipc import pdf_args
+
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("PDFStudio")
@@ -37,4 +40,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Bắt buộc với bản đóng gói .exe: tiến trình vẽ trang khởi động lại chính file .exe này
+    multiprocessing.freeze_support()
     sys.exit(main())

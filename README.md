@@ -7,6 +7,8 @@
 | Nhóm | Chức năng |
 |---|---|
 | Nhiều tài liệu | Mỗi file một thẻ trong cùng cửa sổ; trang bắt đầu và menu *Tệp mở gần đây* (mở lại, bỏ tệp đã mất, xoá danh sách); mở lại thẻ vừa đóng (Ctrl+Shift+T); nhấp đúp file PDF trong Windows mở vào cửa sổ đang chạy; đặt làm ứng dụng mặc định cho PDF |
+| File nặng | Vẽ trang ở tiến trình riêng nên cửa sổ không bao giờ treo; trang khổ lớn hiện ngay ảnh xem trước rồi vẽ nét theo từng ô ở vùng đang nhìn; hình thu nhỏ chỉ vẽ trang đang thấy; tìm kiếm tài liệu dài có nút Huỷ; giới hạn bộ nhớ hoàn tác và bộ nhớ in |
+| Lớp (OCG) | Bảng *Lớp* liệt kê các lớp nội dung của bản đồ PDF (ArcGIS, QGIS, MapInfo, AutoCAD…) theo đúng nhóm lồng nhau; bật/tắt từng lớp hoặc tất cả; không bị coi là chỉnh sửa tài liệu |
 | Đọc | Cuộn liên tục, phóng to/thu nhỏ (Ctrl + lăn chuột, hoặc gõ tỉ lệ % tuỳ ý trên thanh công cụ / thanh trạng thái), vừa chiều rộng/vừa trang, hình thu nhỏ, tìm kiếm, mở file có mật khẩu, kéo thả file vào cửa sổ |
 | Quản lý trang | Xoay, xoá, chèn trang trắng, nhân đôi, kéo thả sắp xếp, trích trang, chèn PDF khác, gộp nhiều file (giữ mục lục), tách theo nhóm hoặc theo số trang |
 | Chú thích | Tô sáng, gạch chân, gạch ngang (bám theo chữ), ghi chú, khung chữ nhật, vẽ tay, chèn chữ tiếng Việt, xoá chú thích |
@@ -18,7 +20,7 @@
 | OCR | Biến PDF scan thành PDF có lớp chữ (Tesseract, `vie+eng`), có thể bỏ qua trang đã có chữ |
 | So sánh | So hai bản theo dòng rồi theo từ, hiển thị song song có cuộn đồng bộ, tô đỏ/xanh chỗ khác, xuất báo cáo HTML và PDF đã tô màu |
 | Tạo PDF | Từ Word, Excel, PowerPoint (qua Microsoft Office hoặc LibreOffice nếu có; .docx/.xlsx/.csv còn có cách đơn giản có sẵn), ảnh (JPG/PNG/TIFF nhiều trang/WebP…, tự xoay theo EXIF, chọn khổ giấy/lề) và .txt; gộp thành một PDF có dấu trang hoặc mỗi tệp một PDF; kéo thả tệp vào cửa sổ |
-| Chuyển đổi | Từ PDF sang Word (.docx, giữ bố cục qua pdf2docx), Excel (.xlsx: nhận bảng tự động, tự đổi số kiểu VN `1.234,5`), ảnh PNG/JPG, văn bản .txt |
+| Chuyển đổi | Từ PDF sang PowerPoint (.pptx: sửa được chữ hoặc giữ nguyên hình thức), Word (.docx, giữ bố cục qua pdf2docx), Excel (.xlsx: nhận bảng tự động, tự đổi số kiểu VN `1.234,5`), ảnh PNG/JPG, văn bản .txt |
 | An toàn | Hoàn tác/làm lại 20 bước, lưu qua file tạm (không làm hỏng file gốc nếu lỗi), tác vụ nặng chạy nền có nút Huỷ |
 
 ## Cài đặt (Windows)
@@ -47,9 +49,19 @@ Cần Python 3.10 trở lên.
 
 1. Cài [Inno Setup 6](https://jrsoftware.org/isdl.php).
 2. Trong PowerShell (venv đã kích hoạt): `.\build_installer.bat`
-3. Kết quả: `dist_installer\PDFStudio_Setup_1.0.1.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
+3. Kết quả: `dist_installer\PDFStudio_Setup_1.1.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
 
 Sau khi cài: *Tệp ▸ Đặt làm ứng dụng mặc định cho PDF…* (hoặc tuỳ chọn cuối bộ cài) mở trang Settings của Windows để chọn PDF Studio làm mặc định. Windows không cho phần mềm tự đặt mình làm mặc định – bước chọn cuối do người dùng bấm.
+
+### Phát hành bản mới (để người dùng tự cập nhật)
+
+PDF Studio tự kiểm tra Release mới nhất trên GitHub khi khởi động (tối đa 1 lần/ngày; tắt ở *Trợ giúp ▸ Tự động kiểm tra cập nhật khi khởi động*) và bằng tay qua *Trợ giúp ▸ Kiểm tra cập nhật…*. Để bản đã cài tự tải và cài đè:
+
+1. Tăng số phiên bản ở `pdfstudio/__init__.py` và `installer/PDFStudio.iss`.
+2. Tạo Release với tag `v<phiên bản>` (ví dụ `v1.2.0`), **không** đánh dấu *Pre-release*.
+3. Đính kèm `PDFStudio_Setup_<phiên bản>.exe` vào Release. GitHub tự tính mã SHA-256; ứng dụng đối chiếu mã này trước khi cài.
+
+Người dùng bấm *Cập nhật ngay* → tải bộ cài → PDF Studio đóng (hỏi lưu tài liệu) → bộ cài chạy im lặng, giữ nguyên thư mục và tuỳ chọn cũ → tự mở lại. Bản chạy từ mã nguồn chỉ được báo có bản mới (cập nhật bằng `git pull`).
 
 ### Đóng gói thành .exe
 
@@ -153,6 +165,8 @@ PDFStudio/
 │  │  ├─ ocr.py               # OCR với Tesseract
 │  │  ├─ convert.py           # sang Word / Excel / ảnh / txt
 │  │  ├─ to_pdf.py            # tạo PDF từ Word/Excel/PowerPoint/ảnh/txt
+│  │  ├─ layers.py            # lớp nội dung (OCG)
+│  │  ├─ render_worker.py     # tiến trình vẽ trang riêng (file nặng)
 │  │  ├─ signature_store.py   # thư viện chữ ký, xử lý ảnh chữ ký (Pillow)
 │  │  ├─ signatures.py        # chèn / tìm / xoá chữ ký trên trang
 │  │  ├─ security.py          # mật khẩu/quyền, che thông tin, xoá thông tin ẩn
@@ -166,6 +180,8 @@ PDFStudio/
 │     ├─ dialogs.py           # các hộp thoại
 │     ├─ start_page.py        # trang bắt đầu (tệp gần đây)
 │     ├─ zoom_box.py          # ô tỉ lệ thu phóng gõ được
+│     ├─ layers_panel.py      # bảng Lớp
+│     ├─ render_service.py    # điều phối tiến trình vẽ
 │     ├─ to_pdf_dialog.py     # hộp thoại Tạo PDF từ tệp khác
 │     ├─ signature_dialogs.py # bảng vẽ chữ ký, tạo và quản lý chữ ký
 │     ├─ single_instance.py   # một cửa sổ duy nhất (nhận file từ lần mở sau)
@@ -208,4 +224,7 @@ for pdf in Path("bao_cao").glob("*.pdf"):
 |---|---|
 | `TESSERACT_CMD` | Đường dẫn `tesseract.exe` |
 | `PDFSTUDIO_FONT` / `PDFSTUDIO_FONT_BOLD` | Font .ttf dùng khi chèn hoặc sửa chữ (mặc định Arial) |
+| `PDFSTUDIO_INPROCESS_RENDER=1` | Tắt tiến trình vẽ riêng, vẽ ngay trong cửa sổ (dùng khi gỡ lỗi) |
+| `PDFSTUDIO_UNDO_MB` | Bộ nhớ tối đa cho hoàn tác/làm lại, MB (mặc định 700) |
+| `PDFSTUDIO_NO_UPDATE_CHECK=1` | Không tự kiểm tra cập nhật khi khởi động |
 | `PDFSTUDIO_SOFFICE` | Đường dẫn `soffice.exe` nếu LibreOffice cài ở chỗ lạ |

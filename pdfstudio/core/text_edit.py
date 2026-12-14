@@ -196,13 +196,19 @@ def find_and_replace(doc: fitz.Document, old: str, new: str,
     return count
 
 
-def search(doc: fitz.Document, text: str) -> list[tuple[int, fitz.Rect]]:
-    """Tìm kiếm thông thường – trả về (trang, vùng) để giao diện tô sáng."""
+def search(doc: fitz.Document, text: str, progress=None) -> list[tuple[int, fitz.Rect]] | None:
+    """Tìm kiếm thông thường – trả về (trang, vùng) để giao diện tô sáng.
+
+    progress(i, tổng) → False để huỷ (khi đó trả về None)."""
     q = normalize_text(text)
     out = []
     if not q:
         return out
-    for page in doc:
+    n = doc.page_count
+    for i in range(n):
+        if progress is not None and not progress(i, n):
+            return None
+        page = doc[i]
         for r in _search_page(page, q):
             out.append((page.number, r))
     return out

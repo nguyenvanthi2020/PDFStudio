@@ -1,10 +1,19 @@
 """Khung xem PDF: cuộn liên tục, phóng to/thu nhỏ, render lười (chỉ trang đang thấy),
-và xử lý chuột theo công cụ đang chọn (tô sáng, khung, vẽ tay, ghi chú, sửa chữ…)."""
+và xử lý chuột theo công cụ đang chọn (tô sáng, khung, vẽ tay, ghi chú, sửa chữ…).
+
+Vẽ trang cho file nặng (bản đồ khổ lớn, hàng triệu nét vẽ):
+  • Việc vẽ chạy ở tiến trình riêng (render_service) → cửa sổ không bao giờ treo.
+  • Trang nhỏ: vẽ cả trang một lần. Trang lớn hoặc phóng to nhiều: hiện ngay một ảnh xem
+    trước độ phân giải thấp, rồi vẽ nét từng ô 1024×1024 px chỉ ở vùng đang nhìn thấy.
+  • Số điểm ảnh mỗi lần vẽ luôn có giới hạn → không cạn bộ nhớ dù phóng tới 600%.
+"""
 
 from __future__ import annotations
 
 from enum import Enum
 from typing import Callable
+
+from collections import OrderedDict
 
 import pymupdf as fitz  # PyMuPDF
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -14,8 +23,14 @@ from PySide6.QtWidgets import (QGraphicsPathItem,
                                QGraphicsPixmapItem, QGraphicsRectItem,
                                QGraphicsScene, QGraphicsView)
 
+from ..utils import tile_clip, tile_grid
+
 PAGE_GAP = 16
 MIN_ZOOM, MAX_ZOOM = 0.2, 6.0
+PAGE_MODE_MAX_PX = 4_500_000     # trang nhỏ hơn mức này (điểm ảnh) thì vẽ cả trang một lần
+TILE = 1024                      # cạnh ô vẽ (điểm ảnh thiết bị) cho trang lớn
+BASE_MAX_SIDE = 1400             # ảnh xem trước của trang lớn: cạnh dài tối đa (px)
+BASE_CACHE_MB = 160              # bộ nhớ đệm ảnh xem trước (hiện ngay khi đổi tỉ lệ)
 
 
 class Tool(Enum):
@@ -41,10 +56,14 @@ STAMP_TOOLS = {Tool.SIGNATURE, Tool.DIGITAL_SIGN}
 CLICK_TOOLS = {Tool.NOTE, Tool.EDIT_TEXT, Tool.ERASE, Tool.SIG_DELETE}
 
 
+def pixmap_to_qimage(pix: fitz.Pixmap) -> QImage:
+    fmt = QImage.Format_RGB888 if pix.n == 3 else (
+        QImage.Format_Grayscale8 if pix.n == 1 else QImage.Format_RGBA8888)
+    return QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
+
+
 def pixmap_to_qpixmap(pix: fitz.Pixmap) -> QPixmap:
-    fmt = QImage.Format_RGB888 if pix.n == 3 else QImage.Format_RGBA8888
-    img = QImage(pix.samples, pix.width, pix.height, pix.stride, fmt).copy()
-    return QPixmap.fromImage(img)
+    return QPixmap.fromImage(pixmap_to_qimage(pix))
 
 
 class _PageFrame(QGraphicsRectItem):
@@ -53,10 +72,22 @@ class _PageFrame(QGraphicsRectItem):
         self.index = index
         self.setBrush(QBrush(Qt.white))
         self.setPen(QPen(QColor(200, 200, 200)))
-        self.image = QGraphicsPixmapItem(self)
+        self.image = QGraphicsPixmapItem(self)          # cả trang, hoặc ảnh xem trước kéo giãn
         self.image.setPos(rect.topLeft())
         self.image.setTransformationMode(Qt.SmoothTransformation)
-        self.rendered_zoom: float | None = None
+        self.rendered_scale: float | None = None        # ảnh cả trang đúng tỉ lệ hiện tại
+        self.preview_only = False                      # đang hiện ảnh xem trước kéo giãn
+        self.tiles: dict[tuple[int, int], QGraphicsPixmapItem] = {}
+
+    def clear_images(self) -> None:
+        self.image.setPixmap(QPixmap())
+        self.image.setScale(1.0)
+        self.rendered_scale = None
+        self.preview_only = False
+        for it in self.tiles.values():
+            if it.scene() is not None:
+                it.scene().removeItem(it)
+        self.tiles.clear()
 
 
 class PdfView(QGraphicsView):
@@ -66,10 +97,26 @@ class PdfView(QGraphicsView):
     currentPageChanged = Signal(int)
     zoomChanged = Signal(float)
     toolCancelled = Signal()                 # Esc → quay về công cụ cuộn
+    renderBusy = Signal(bool)                # đang chờ tiến trình vẽ (trang nặng) quá 0,6 giây
 
-    def __init__(self, doc_provider: Callable[[], fitz.Document | None], parent=None) -> None:
+    def __init__(self, doc_provider: Callable[[], fitz.Document | None], parent=None,
+                 client=None) -> None:
         super().__init__(parent)
         self._doc = doc_provider
+        self.client = client                     # RenderClient (tiến trình vẽ) hoặc None
+        self._base: OrderedDict[int, QImage] = OrderedDict()   # ảnh xem trước theo trang
+        self._inflight: set = set()
+        # page -> khoá ảnh xem trước trên đĩa (None: không dùng, vd tài liệu đã sửa)
+        self.preview_key: Callable[[int], str | None] = lambda _p: None
+        self._disk_tried: set[int] = set()
+        self._busy = False
+        self._busy_timer = QTimer(self, singleShot=True, interval=600)
+        self._busy_timer.timeout.connect(lambda: self._set_busy(bool(self._inflight)))
+        if client is not None:
+            client.imageReady.connect(self._on_image)
+            client.jobsDropped.connect(self._on_dropped)
+            client.reset.connect(self.invalidate_render)
+            client.synced.connect(self._on_synced)
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self.setBackgroundBrush(QColor(82, 86, 89))
@@ -149,8 +196,15 @@ class PdfView(QGraphicsView):
             self.viewport().setCursor(cursor)
 
     # ----------------------------------------------------------------- bố cục
-    def reload(self, keep_position: bool = True) -> None:
-        """Dựng lại toàn bộ trang (gọi sau khi mở file, hoàn tác, thêm/xoá trang)."""
+    def reload(self, keep_position: bool = True, structural: bool = True) -> None:
+        """Dựng lại toàn bộ trang (gọi sau khi mở file, hoàn tác, thêm/xoá trang).
+        structural=False: chỉ bố trí lại (đổi tỉ lệ) – nội dung tài liệu không đổi."""
+        if structural:
+            self._base.clear()
+            self._disk_tried.clear()
+            if self.client is not None:
+                self.client.note_change(None)
+        self._inflight.clear()
         page = self.current_page() if keep_position else 0
         self._scene.clear()          # xoá cả các item tạm (khung chọn, nét vẽ)
         self._frames.clear()
@@ -181,9 +235,24 @@ class PdfView(QGraphicsView):
         self._render_timer.start()
 
     def refresh_page(self, index: int) -> None:
+        """Nội dung trang `index` vừa đổi (chú thích, sửa chữ, chữ ký…) → vẽ lại ngay."""
+        self._base.pop(index, None)
+        if self.client is not None:
+            self.client.note_change(index)
         if 0 <= index < len(self._frames):
-            self._frames[index].rendered_zoom = None
+            self._frames[index].clear_images()
+            self._inflight = {t for t in self._inflight if t[1] != index}
             self._render_visible()
+
+    def invalidate_render(self) -> None:
+        """Vẽ lại mọi trang (đổi lớp hiển thị, mất tiến trình vẽ…)."""
+        self._base.clear()
+        self._disk_tried.clear()
+        self._inflight.clear()
+        self._check_idle()
+        for f in self._frames:
+            f.clear_images()
+        self._render_timer.start()
 
     def _on_scroll(self) -> None:
         self._render_timer.start()
@@ -200,22 +269,168 @@ class PdfView(QGraphicsView):
         margin = vis.height()
         keep = vis.adjusted(0, -margin, 0, margin)
         far = vis.adjusted(0, -4 * margin, 0, 4 * margin)
-        dpr = self.devicePixelRatioF()
+        worker = self.client is not None and self.client.usable()
+        center = self.current_page()
+        jobs: list[tuple] = []
         for f in self._frames:
             r = f.rect()
             if keep.intersects(r):
-                if f.rendered_zoom != self.zoom:
-                    pix = doc[f.index].get_pixmap(
-                        matrix=fitz.Matrix(self.zoom * dpr, self.zoom * dpr),
-                        annots=True, alpha=False)
-                    qp = pixmap_to_qpixmap(pix)
-                    qp.setDevicePixelRatio(dpr)
-                    f.image.setPixmap(qp)
-                    f.image.setPos(r.topLeft())
-                    f.rendered_zoom = self.zoom
-            elif not far.intersects(r) and f.rendered_zoom is not None:
-                f.image.setPixmap(QPixmap())   # giải phóng bộ nhớ trang ở xa
-                f.rendered_zoom = None
+                prio = 0 if f.index == center else (1 if vis.intersects(r) else 2)
+                self._ensure(doc, f, vis, prio, worker, jobs)
+            elif not far.intersects(r) and (f.rendered_scale is not None or f.tiles
+                                             or f.preview_only):
+                f.clear_images()                 # giải phóng bộ nhớ trang ở xa
+        if worker and jobs:
+            self._inflight.update(j[0] for j in jobs)
+            self.client.request("view", jobs)
+            if not self._busy:
+                self._busy_timer.start()
+
+    def _set_busy(self, busy: bool) -> None:
+        if busy != self._busy:
+            self._busy = busy
+            self.renderBusy.emit(busy)
+
+    def _check_idle(self) -> None:
+        if not self._inflight:
+            self._busy_timer.stop()
+            self._set_busy(False)
+
+    def _scale(self) -> float:
+        return self.zoom * self.devicePixelRatioF()
+
+    def _ensure(self, doc, f: _PageFrame, vis: QRectF, prio: int, worker: bool,
+                jobs: list) -> None:
+        """Bảo đảm trang f có ảnh đúng tỉ lệ (vẽ tại chỗ hoặc xin tiến trình vẽ)."""
+        pno, r, s = f.index, f.rect(), self._scale()
+        local = not worker or pno in self.client.dirty_pages
+        pw, ph = r.width() / self.zoom, r.height() / self.zoom      # pt
+        dev_w, dev_h = pw * s, ph * s
+        if f.image.pixmap().isNull() and pno not in self._base and pno not in self._disk_tried \
+                and not local and dev_w * dev_h > PAGE_MODE_MAX_PX:
+            self._disk_tried.add(pno)
+            from . import preview_cache
+            cached = preview_cache.load(self.preview_key(pno))
+            if cached is not None:
+                self._base[pno] = cached          # ảnh của lần mở trước – hiện ngay
+        if f.image.pixmap().isNull() and pno in self._base:
+            self._show_preview(f, self._base[pno])
+        if dev_w * dev_h <= PAGE_MODE_MAX_PX:
+            if f.rendered_scale == s:
+                return
+            tag = ("page", pno, s)
+            if local:
+                self._set_page_image(f, self._render_local(doc, pno, s, None), s)
+            elif tag not in self._inflight:
+                jobs.append((tag, pno, s, None, prio))
+            return
+        # Trang lớn: ảnh xem trước + các ô nét ở vùng đang thấy
+        if pno not in self._base and not local:
+            sb = min(s, BASE_MAX_SIDE / max(pw, ph, 1))
+            tag = ("base", pno, sb)
+            if tag not in self._inflight:
+                # Sau các ô đang nhìn thấy: với bản đồ nặng, vẽ cả trang tốn vài giây, còn
+                # từng ô ở vùng nhìn thấy chỉ vài phần trăm giây.
+                jobs.append((tag, pno, sb, None, 4))
+        area = vis.intersected(r)
+        if area.isEmpty():
+            area = QRectF(r.left(), r.top(), r.width(), min(r.height(), vis.height()))
+        dpr = self.devicePixelRatioF()
+        x0, y0 = (area.left() - r.left()) * dpr, (area.top() - r.top()) * dpr
+        x1, y1 = (area.right() - r.left()) * dpr, (area.bottom() - r.top()) * dpr
+        pad = TILE / 4
+        for tx, ty in tile_grid(dev_w, dev_h, x0 - pad, y0 - pad, x1 + pad, y1 + pad):
+            if (tx, ty) in f.tiles:
+                continue
+            clip = tile_clip(tx, ty, s, dev_w, dev_h)
+            if local:
+                pix = doc[pno].get_pixmap(matrix=fitz.Matrix(s, s), clip=fitz.Rect(clip),
+                                          alpha=False, annots=True)
+                self._add_tile(f, (tx, ty), pixmap_to_qimage(pix), pix.x, pix.y)
+            else:
+                tag = ("tile", pno, s, tx, ty)
+                if tag not in self._inflight:
+                    jobs.append((tag, pno, s, clip, prio))
+
+    @staticmethod
+    def _render_local(doc, pno: int, s: float, clip) -> QImage:
+        pix = doc[pno].get_pixmap(matrix=fitz.Matrix(s, s), alpha=False, annots=True,
+                                  clip=fitz.Rect(clip) if clip else None)
+        return pixmap_to_qimage(pix)
+
+    # ------------------------------------------------------------ đặt ảnh lên trang
+    def _show_preview(self, f: _PageFrame, img: QImage) -> None:
+        """Ảnh độ phân giải thấp kéo giãn vừa trang (hiện tức thì, chờ ảnh nét)."""
+        if img.isNull():
+            return
+        f.image.setPixmap(QPixmap.fromImage(img))
+        f.image.setScale(f.rect().width() / img.width())
+        f.image.setPos(f.rect().topLeft())
+        f.rendered_scale = None
+        f.preview_only = True
+
+    def _set_page_image(self, f: _PageFrame, img: QImage, s: float) -> None:
+        qp = QPixmap.fromImage(img)
+        qp.setDevicePixelRatio(self.devicePixelRatioF())
+        f.image.setScale(1.0)
+        f.image.setPixmap(qp)
+        f.image.setPos(f.rect().topLeft())
+        f.rendered_scale = s
+        f.preview_only = False
+        self._remember_base(f.index, img)
+
+    def _add_tile(self, f: _PageFrame, key, img: QImage, x: int, y: int) -> None:
+        dpr = self.devicePixelRatioF()
+        qp = QPixmap.fromImage(img)
+        qp.setDevicePixelRatio(dpr)
+        item = QGraphicsPixmapItem(qp, f)
+        item.setTransformationMode(Qt.SmoothTransformation)
+        item.setPos(f.rect().left() + x / dpr, f.rect().top() + y / dpr)
+        f.tiles[key] = item
+
+    def _remember_base(self, pno: int, img: QImage) -> None:
+        if max(img.width(), img.height()) > BASE_MAX_SIDE:
+            img = img.scaled(BASE_MAX_SIDE, BASE_MAX_SIDE, Qt.KeepAspectRatio,
+                             Qt.SmoothTransformation)
+        self._base[pno] = img
+        self._base.move_to_end(pno)
+        budget = BASE_CACHE_MB * 1024 * 1024
+        while len(self._base) > 1 and sum(i.sizeInBytes() for i in self._base.values()) > budget:
+            self._base.popitem(last=False)
+
+    # ------------------------------------------------------------ kết quả từ tiến trình vẽ
+    def _on_image(self, chan: str, tag, img: QImage, x: int, y: int) -> None:
+        if chan != "view":
+            return
+        self._inflight.discard(tag)
+        self._check_idle()
+        kind, pno = tag[0], tag[1]
+        if pno >= len(self._frames) or (self.client and pno in self.client.dirty_pages):
+            return
+        f = self._frames[pno]
+        s = self._scale()
+        if kind == "base":
+            self._remember_base(pno, img)
+            if f.rendered_scale is None:
+                self._show_preview(f, img)
+            from . import preview_cache
+            preview_cache.save(self.preview_key(pno), img)
+        elif kind == "page":
+            if abs(tag[2] - s) < 1e-6:
+                self._set_page_image(f, img, s)
+        elif kind == "tile":
+            key = (tag[3], tag[4])
+            if abs(tag[2] - s) < 1e-6 and key not in f.tiles:
+                self._add_tile(f, key, img, x, y)
+
+    def _on_synced(self) -> None:
+        self._inflight.clear()          # việc gửi trước khi đồng bộ sẽ không trả về nữa
+        self._render_timer.start()
+
+    def _on_dropped(self, chan: str, tags) -> None:
+        if chan == "view":
+            self._inflight.difference_update(tags)
+            self._check_idle()
 
     # ---------------------------------------------------------------- điều hướng
     def current_page(self) -> int:
@@ -247,7 +462,7 @@ class PdfView(QGraphicsView):
             top = self.mapToScene(0, 0).y()
             frac = (top - r.top()) / max(r.height(), 1)
         self.zoom = z
-        self.reload(keep_position=False)
+        self.reload(keep_position=False, structural=False)
         if self._frames:
             r = self._frames[page].rect()
             self.go_to_page(page, y_offset=frac * r.height() + PAGE_GAP / 2)

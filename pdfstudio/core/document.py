@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 import tempfile
 from pathlib import Path
@@ -9,11 +10,14 @@ from typing import Callable
 
 import pymupdf as fitz  # PyMuPDF
 
-from ..config import MAX_UNDO
+from ..config import MAX_UNDO, UNDO_BUDGET_MB
 
 
 class PasswordRequired(Exception):
     """Tài liệu có mật khẩu – cần gọi lại open() kèm password."""
+
+
+_uids = itertools.count(1)
 
 
 class PdfDocument:
@@ -37,6 +41,8 @@ class PdfDocument:
         self.on_first_signed_edit: Callable[[], None] | None = None
         self._signed_warned = False
         self.owner_access = True   # có toàn quyền (không mã hoá, hoặc đã nhập mật khẩu chủ)
+        self.uid = next(_uids)     # đổi mỗi khi đối tượng tài liệu được thay (mở, hoàn tác…)
+        self._view_only_dirty = False   # chỉ bật/tắt lớp → không coi là đã sửa
 
     # ------------------------------------------------------------------ mở/lưu
     def open(self, path: str | os.PathLike, password: str | None = None) -> None:
@@ -56,6 +62,8 @@ class PdfDocument:
         self.path = Path(path)
         self._password = password
         self._orig_bytes = data
+        self.uid = next(_uids)
+        self._view_only_dirty = False
         self.signed = _has_digital_signature(doc)
         self._signed_warned = False
         self.modified = False
@@ -66,6 +74,7 @@ class PdfDocument:
         self.close()
         self.doc = doc
         self.path = path
+        self.uid = next(_uids)
         self.modified = path is None
 
     def close(self) -> None:
@@ -73,7 +82,9 @@ class PdfDocument:
             self.doc.close()
         self.doc = None
         self.path = None
+        self.uid = next(_uids)
         self.modified = False
+        self._view_only_dirty = False
         self._orig_bytes = None
         self.signed = False
         self.owner_access = True
@@ -114,6 +125,7 @@ class PdfDocument:
             self._orig_bytes = target.read_bytes()
             self.signed = _has_digital_signature(self.doc)
         self.modified = False
+        self._view_only_dirty = False
         return target
 
     @property
@@ -128,6 +140,28 @@ class PdfDocument:
 
     def _snapshot(self) -> bytes:
         return self.doc.tobytes(garbage=0, encryption=self._keep_encryption())
+
+    def serialize(self) -> bytes:
+        """Nội dung hiện tại (kể cả thay đổi chưa lưu), giữ nguyên mã hoá."""
+        return self._snapshot()
+
+    @property
+    def password(self) -> str | None:
+        return self._password
+
+    @property
+    def original_size(self) -> int | None:
+        return len(self._orig_bytes) if self._orig_bytes is not None else None
+
+    # ------------------------------------------------------------------ lớp (OCG)
+    def set_layer_visible(self, number: int, on: bool) -> None:
+        """Hiện/ẩn một lớp. Chỉ là thay đổi cách xem: không đánh dấu tài liệu đã sửa."""
+        from .layers import set_visible
+
+        was_changed = self.has_changes()
+        set_visible(self.doc, number, on)
+        if not was_changed:
+            self._view_only_dirty = True
 
     def permitted(self, perm: int) -> bool:
         """Quyền theo cài đặt bảo mật của tác giả (in, sao chép, sửa, chú thích…)."""
@@ -151,7 +185,9 @@ class PdfDocument:
     def has_changes(self) -> bool:
         """Có thay đổi so với nội dung đã mở/lưu – theo cờ của ứng dụng HOẶC của
         PyMuPDF (bắt cả những thay đổi không đi qua checkpoint)."""
-        return self.modified or bool(getattr(self.doc, "is_dirty", True))
+        if self.modified:
+            return True
+        return bool(getattr(self.doc, "is_dirty", True)) and not self._view_only_dirty
 
     def export_temp_copy(self) -> str:
         """Ghi bản hiện tại (kể cả thay đổi chưa lưu) ra file tạm để chuyển đổi."""
@@ -177,10 +213,20 @@ class PdfDocument:
                 self.on_first_signed_edit()
         self._modified_before_checkpoint = self.modified
         self._undo.append(self._snapshot())
-        if len(self._undo) > MAX_UNDO:
-            self._undo.pop(0)
         self._redo.clear()
+        self._trim_history()
         self.modified = True
+        self._view_only_dirty = False
+
+    def _trim_history(self) -> None:
+        """Giới hạn số bước và tổng bộ nhớ hoàn tác (file rất nặng chỉ giữ ít bước hơn)."""
+        budget = UNDO_BUDGET_MB * 1024 * 1024
+        while len(self._undo) > MAX_UNDO:
+            self._undo.pop(0)
+        while self._redo and sum(map(len, self._undo)) + sum(map(len, self._redo)) > budget:
+            self._redo.pop(0)
+        while len(self._undo) > 1 and sum(map(len, self._undo)) > budget:
+            self._undo.pop(0)
 
     def discard_checkpoint(self) -> None:
         """Bỏ bản chụp vừa tạo khi thao tác không thay đổi gì (vd thay 0 chỗ)."""
@@ -196,6 +242,7 @@ class PdfDocument:
             self.doc.authenticate(self._password)
         if old is not None:
             old.close()
+        self.uid = next(_uids)
         self.modified = True
 
     def can_undo(self) -> bool:
@@ -209,6 +256,7 @@ class PdfDocument:
             return False
         self._redo.append(self._snapshot())
         self._restore(self._undo.pop())
+        self._trim_history()
         return True
 
     def redo(self) -> bool:

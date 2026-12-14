@@ -59,6 +59,11 @@ ICONS: dict[str, str] = {
     "split": '<path d="M12 3v6 M12 9a6 6 0 0 0-6 6v6 M12 9a6 6 0 0 1 6 6v6 M3 18l3 3 3-3 M15 18l3 3 3-3"/>',
     "word": f'<g stroke="{BLUE}"><path d="{_PAGE}"/><path d="M8.5 11l1.5 6 2-4.5 2 4.5 1.5-6"/></g>',
     "excel": f'<g stroke="{GREEN}"><path d="{_PAGE}"/><path d="M9.5 11l6 6 M15.5 11l-6 6"/></g>',
+    "powerpoint": f'<g stroke="#c2410c"><path d="{_PAGE}"/>'
+                  '<path d="M10 18v-7h3a2 2 0 0 1 0 4h-3"/></g>',
+    "update": f'<path d="M20 11a8 8 0 0 0-14.6-4.5 M4 5v4h4"/>'
+              f'<path d="M4 13a8 8 0 0 0 14.6 4.5 M20 19v-4h-4"/>'
+              f'<path d="M12 8v5 M10 11l2 2 2-2" stroke="{GREEN}"/>',
     "image": '<rect x="3" y="4" width="18" height="16" rx="2"/>'
              f'<circle cx="8.5" cy="9.5" r="1.8" stroke="{AMBER}"/>'
              '<path d="M21 16l-5-5-9 9"/>',
@@ -120,6 +125,8 @@ ICONS: dict[str, str] = {
     "draw": f'<path d="M4 20l1-4L16 5l3 3L8 19z" stroke="{BLUE}"/><path d="M14 7l3 3"/>',
     "keyboard": '<rect x="2.5" y="6" width="19" height="12" rx="2"/>'
                 '<path d="M6 10h.5 M9.5 10h.5 M13 10h.5 M16.5 10h1 M6 14h.5 M8.5 14h7 M17.5 14h.5"/>',
+    "layers": f'<path d="M12 4 3 8.5l9 4.5 9-4.5z" stroke="{BLUE}"/>'
+              '<path d="m3 12.5 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
     "recent": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>'
               f'<path d="M3 5v4h4" stroke="{BLUE}"/>',
     "to_pdf": f'<path d="{_PAGE}"/>'

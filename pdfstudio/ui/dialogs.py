@@ -81,7 +81,8 @@ class ExportDialog(QDialog):
         super().__init__(parent)
         self.kind = kind
         titles = {"word": "Chuyển sang Word", "excel": "Chuyển sang Excel",
-                  "images": "Xuất ảnh", "text": "Xuất văn bản"}
+                  "images": "Xuất ảnh", "text": "Xuất văn bản",
+                  "pptx": "Chuyển sang PowerPoint"}
         self.setWindowTitle(titles[kind])
         lay = QVBoxLayout(self)
         if scanned >= 0.5:
@@ -114,6 +115,26 @@ class ExportDialog(QDialog):
             self.fmt.addItems(["png", "jpg"])
             form.addRow("Độ phân giải (DPI):", self.dpi)
             form.addRow("Định dạng:", self.fmt)
+        elif kind == "pptx":
+            self.mode.addItem("Sửa được chữ (nền ảnh + hộp chữ PowerPoint)", "editable")
+            self.mode.addItem("Giữ nguyên hình thức (mỗi trang một ảnh)", "image")
+            form.addRow("Cách chuyển:", self.mode)
+            self.slide = QComboBox()
+            self.slide.addItem("Cùng khổ trang PDF", "page")
+            self.slide.addItem("Màn ảnh rộng 16:9 (đặt trang vừa khung)", "16:9")
+            form.addRow("Khổ trang chiếu:", self.slide)
+            self.dpi.setRange(72, 300)
+            self.dpi.setValue(150)
+            self.dpi.setToolTip("Độ nét của ảnh trang; 150 đủ cho trình chiếu, 200–300 khi cần in")
+            form.addRow("Độ phân giải ảnh (DPI):", self.dpi)
+            self.notes = QCheckBox("Chép chữ của trang vào phần ghi chú (Notes) của trang chiếu")
+            self.notes.setChecked(True)
+            form.addRow("", self.notes)
+            hint = QLabel("Sửa được chữ: chữ thành hộp chữ đúng vị trí, cỡ, màu; hình, bảng, nét vẽ "
+                          "nằm ở ảnh nền. Phông chữ không có trên máy sẽ được PowerPoint thay thế.")
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color:#64748b")
+            form.addRow("", hint)
         lay.addLayout(form)
         lay.addWidget(_buttons(self, "Chuyển đổi"))
 

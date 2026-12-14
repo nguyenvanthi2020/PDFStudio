@@ -14,6 +14,7 @@ pyinstaller --noconfirm --clean --windowed ^
   --collect-all pyhanko ^
   --collect-all pyhanko_certvalidator ^
   --collect-all pkcs11 ^
+  --collect-data pptx ^
   --hidden-import requests ^
   --hidden-import pythoncom ^
   --hidden-import win32com.client ^

@@ -7,6 +7,10 @@ import pytest
 fitz = pytest.importorskip("pymupdf")
 pytest.importorskip("PySide6.QtWidgets")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Các kiểm thử giao diện vẽ trang ngay trong tiến trình (nhanh, không đợi); tiến trình vẽ
+# riêng được kiểm thử ở test_render_view_with_worker bên dưới.
+os.environ.setdefault("PDFSTUDIO_INPROCESS_RENDER", "1")
+os.environ.setdefault("PDFSTUDIO_NO_UPDATE_CHECK", "1")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -89,3 +93,95 @@ def test_zoom_box(app, tmp_path):
     finally:
         w.pdf.close()
         w.close()
+
+
+def test_layers_panel(app, tmp_path):
+    d = fitz.open()
+    page = d.new_page()
+    a = d.add_ocg("Ranh giới", on=True)
+    b = d.add_ocg("Nhãn", on=True)
+    page.draw_rect(fitz.Rect(50, 50, 200, 200), color=(1, 0, 0), oc=a)
+    page.insert_text((60, 100), "Xã Đắk Wil", oc=b)
+    p = tmp_path / "lop.pdf"
+    d.save(p)
+    w = MainWindow()
+    try:
+        w.open_file(str(p))
+        names = [w.layers.tree.topLevelItem(i).text(0)
+                 for i in range(w.layers.tree.topLevelItemCount())]
+        assert "Ranh giới" in names and "Nhãn" in names
+        item = next(w.layers.tree.topLevelItem(i) for i in range(len(names))
+                    if w.layers.tree.topLevelItem(i).text(0) == "Nhãn")
+        from PySide6.QtCore import Qt
+        item.setCheckState(0, Qt.Unchecked)                    # ẩn lớp Nhãn
+        from pdfstudio.core.layers import list_layers
+        assert not next(x for x in list_layers(w.pdf.doc) if x.text == "Nhãn").on
+        assert not w.pdf.has_changes()                         # không coi là đã sửa
+        w._on_all_layers(True)
+        assert all(x.on for x in list_layers(w.pdf.doc))
+    finally:
+        w.pdf.close()
+        w.close()
+
+
+def test_render_view_with_worker(app, tmp_path):
+    """Khung xem nhận ảnh từ tiến trình vẽ riêng (trang thường và trang khổ lớn vẽ theo ô)."""
+    import time
+
+    from pdfstudio.core.document import PdfDocument
+    from pdfstudio.ui.pdf_view import PdfView
+    from pdfstudio.ui.render_service import RenderClient, RenderService
+
+    d = fitz.open()
+    d.new_page().insert_text((72, 72), "Trang thường")
+    big = d.new_page(width=4000, height=3000)
+    big.draw_rect(fitz.Rect(10, 10, 3990, 2990), color=(0, 0, 1), width=20)
+    p = tmp_path / "nang.pdf"
+    d.save(p)
+    pdf = PdfDocument()
+    pdf.open(p)
+    service = RenderService()
+    service.disabled = False
+    client = RenderClient(pdf, service)
+    view = PdfView(lambda: pdf.doc, client=client)
+    view.resize(900, 700)
+    view.show()
+    try:
+        view.reload(keep_position=False)
+        deadline = time.time() + 20
+        while time.time() < deadline and view._frames[0].rendered_scale is None:
+            app.processEvents()
+            time.sleep(0.02)
+        assert service.available
+        assert view._frames[0].rendered_scale is not None       # ảnh cả trang từ tiến trình vẽ
+        view.go_to_page(1)
+        view._render_visible()
+        deadline = time.time() + 20
+        while time.time() < deadline and not view._frames[1].tiles:
+            app.processEvents()
+            time.sleep(0.02)
+        assert view._frames[1].tiles                             # trang khổ lớn: các ô nét
+    finally:
+        client.close()
+        service.shutdown()
+        view.close()
+        pdf.close()
+
+
+def test_preview_cache_roundtrip(app, tmp_path, monkeypatch):
+    from PySide6.QtGui import QImage
+
+    from pdfstudio.ui import preview_cache
+
+    monkeypatch.setattr(preview_cache, "cache_dir", lambda: tmp_path)
+    f = tmp_path / "map.pdf"
+    f.write_bytes(b"%PDF-1.4 thu")
+    k1 = preview_cache.make_key(f, 0, [(1, True)])
+    assert k1 != preview_cache.make_key(f, 0, [(1, False)])        # đổi lớp → khoá khác
+    img = QImage(40, 30, QImage.Format_RGB888)
+    img.fill(0x336699)
+    preview_cache.save(k1, img)
+    back = preview_cache.load(k1)
+    assert back is not None and (back.width(), back.height()) == (40, 30)
+    f.write_bytes(b"%PDF-1.4 da sua noi dung")                     # file đổi → ảnh cũ hết hiệu lực
+    assert preview_cache.make_key(f, 0, [(1, True)]) != k1

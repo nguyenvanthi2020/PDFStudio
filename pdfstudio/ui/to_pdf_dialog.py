@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 from ..core import to_pdf as tp
 from .icons import icon
 
-_KIND_ICON = {"image": "image", "word": "word", "excel": "excel", "powerpoint": "to_pdf",
+_KIND_ICON = {"image": "image", "word": "word", "excel": "excel", "powerpoint": "powerpoint",
               "text": "text_file", "pdf": "open"}
 _PAGES = [("A4", "A4"), ("A3", "A3"), ("A5", "A5"), ("Letter", "Letter"), ("Legal", "Legal"),
           ("Theo kích thước ảnh", "image")]

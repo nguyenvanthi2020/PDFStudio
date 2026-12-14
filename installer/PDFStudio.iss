@@ -3,7 +3,7 @@
 ; Đầu vào: thư mục dist\PDFStudio do build_exe.bat tạo ra.
 
 #define AppName "PDF Studio"
-#define AppVersion "1.0.1"
+#define AppVersion "1.1.0"
 #define AppPublisher "Công ty Cổ phần thương mại công nghệ Xuân Mai Green"
 #define AppExe "PDFStudio.exe"
 #define ProgId "PDFStudio.Document"
@@ -69,6 +69,8 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Mở PDF Studio ngay"; Flags: nowait postinstall skipifsilent
+; Khi cập nhật tự động (bộ cài chạy /SILENT từ PDF Studio): mở lại ứng dụng sau khi cài xong
+Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: WizardSilent
 Filename: "ms-settings:defaultapps?registeredAppUser=PDF%20Studio"; Description: "Mở Settings để chọn PDF Studio làm ứng dụng mặc định cho PDF"; Flags: shellexec postinstall skipifsilent unchecked; Tasks: pdfassoc
 
 [Code]

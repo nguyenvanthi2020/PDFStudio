@@ -9,6 +9,8 @@ from pathlib import Path
 
 # Số bước hoàn tác tối đa (mỗi bước lưu một bản chụp của tài liệu trong RAM)
 MAX_UNDO = 20
+# Tổng bộ nhớ tối đa cho các bước hoàn tác/làm lại (MB). File 200 MB → chỉ giữ ~3 bước.
+UNDO_BUDGET_MB = int(os.environ.get("PDFSTUDIO_UNDO_MB", "700"))
 
 # Độ phân giải mặc định khi OCR
 OCR_DPI = 300

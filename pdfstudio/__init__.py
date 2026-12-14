@@ -1,6 +1,6 @@
 """PDF Studio – đọc, chỉnh sửa, ký, bảo mật, OCR, so sánh và chuyển đổi PDF sang Word/Excel."""
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 APP_NAME = "PDF Studio"
 
 AUTHOR_NAME = "Nguyễn Văn Thị"
@@ -25,6 +25,9 @@ AUTHOR_TEXT = (
 
 FEATURES = [
     "Đọc PDF: cuộn liên tục, thu phóng, hình thu nhỏ, tìm kiếm",
+    "Mở mượt file nặng (bản đồ khổ lớn): vẽ trang ở tiến trình riêng, không treo máy",
+    "Lớp nội dung (OCG): xem và bật/tắt từng lớp của bản đồ PDF",
+    "Tự kiểm tra và cập nhật phiên bản mới từ GitHub",
     "Quản lý trang: xoay, xoá, chèn, sắp xếp, trích, gộp, tách",
     "Chú thích: tô sáng, gạch chân, ghi chú, chèn chữ, vẽ tay",
     "Sửa chữ có sẵn; tìm và thay thế",
@@ -33,6 +36,6 @@ FEATURES = [
     "In và xem trước khi in",
     "Nhiều tài liệu trong một cửa sổ (thẻ); mở file PDF bằng nhấp đúp; tệp mở gần đây",
     "Nhận dạng chữ tiếng Việt (OCR); so sánh hai phiên bản",
-    "Chuyển PDF sang Word, Excel, ảnh, văn bản",
+    "Chuyển PDF sang Word, Excel, PowerPoint, ảnh, văn bản",
     "Tạo PDF từ Word, Excel, PowerPoint, ảnh, văn bản",
 ]

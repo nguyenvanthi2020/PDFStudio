@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 
@@ -240,3 +241,23 @@ def parse_zoom(text: str, lo: float = 20, hi: float = 600):
 def zoom_label(z: float) -> str:
     p = z * 100
     return f"{p:.0f}%" if abs(p - round(p)) < 0.05 else f"{p:.1f}%".replace(".", ",")
+
+
+# ------------------------------------------------------------------ vẽ theo ô (file nặng)
+def tile_grid(dev_w: float, dev_h: float, x0: float, y0: float, x1: float, y1: float,
+              tile: int = 1024) -> list[tuple[int, int]]:
+    """Các ô (tx, ty) phủ vùng [x0,x1)×[y0,y1) (điểm ảnh) của một trang dev_w×dev_h."""
+    x0, y0 = max(0.0, x0), max(0.0, y0)
+    x1, y1 = min(dev_w, x1), min(dev_h, y1)
+    if x1 <= x0 or y1 <= y0:
+        return []
+    return [(tx, ty)
+            for ty in range(int(y0 // tile), int(math.ceil(y1 / tile)))
+            for tx in range(int(x0 // tile), int(math.ceil(x1 / tile)))]
+
+
+def tile_clip(tx: int, ty: int, scale: float, dev_w: float, dev_h: float,
+              tile: int = 1024) -> tuple[float, float, float, float]:
+    """Vùng (toạ độ trang, pt) của ô (tx, ty) ở tỉ lệ `scale` điểm ảnh/pt."""
+    return (tx * tile / scale, ty * tile / scale,
+            min((tx + 1) * tile, dev_w) / scale, min((ty + 1) * tile, dev_h) / scale)

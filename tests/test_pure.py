@@ -278,3 +278,17 @@ def test_print_layout_helpers():
     assert expand_copies([0, 1], 2) == [0, 1, 0, 1]
     assert expand_copies([0, 1], 2, collate=False) == [0, 0, 1, 1]
     assert same_paper(842, 595, 595.28, 841.89) and not same_paper(612, 792, 595, 842)
+
+
+def test_tiles_and_layer_tree():
+    from pdfstudio.core.layers import Layer, tree_parents
+    from pdfstudio.utils import tile_clip, tile_grid
+
+    assert tile_grid(2500, 1500, 0, 0, 1100, 900) == [(0, 0), (1, 0)]
+    assert tile_grid(2500, 1500, 3000, 0, 4000, 10) == []
+    assert tile_clip(2, 1, 2.0, 2500, 1500) == (1024.0, 512.0, 1250.0, 750.0)
+    L = [Layer(0, "Nhóm A", 0, "label", True, False), Layer(1, "a1", 1, "checkbox", True, False),
+         Layer(2, "a2", 1, "checkbox", False, False), Layer(3, "B", 0, "checkbox", True, False),
+         Layer(4, "b1", 1, "radiobox", True, False)]
+    assert tree_parents(L) == [None, 0, 0, None, 3]
+    assert not L[0].toggleable and L[1].toggleable

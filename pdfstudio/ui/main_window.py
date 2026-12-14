@@ -6,18 +6,20 @@ import os
 from pathlib import Path
 
 import pymupdf as fitz  # PyMuPDF
-from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt
+from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QTabWidget,
                                QWidget, QFileDialog, QInputDialog, QLabel,
-                               QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressDialog,
                                QSpinBox, QStackedLayout, QToolBar, QToolButton)
 
-from .. import APP_NAME
+from .. import APP_NAME, __version__
 from ..core import annotations as ann
 from ..core import convert, ocr, text_edit
+from ..core import layers as layer_ops
 from ..core import to_pdf as tp
+from ..core import updater
 from ..core import digital_sign as ds
 from ..core import security as sec
 from ..core import signatures as sig
@@ -39,12 +41,24 @@ from .security_dialogs import (AboutDialog, DefaultAppDialog, EncryptDialog,
                                ScrubDialog, SecurityInfoDialog, WatermarkDialog)
 from .signature_dialogs import SignatureCreateDialog, SignatureManagerDialog
 from .start_page import StartPage
+from .layers_panel import LayersPanel
+from .render_service import RenderClient, RenderService
 from .thumbnails import ThumbnailPanel
 from .zoom_box import ZoomBox
 from .to_pdf_dialog import ConvertToPdfDialog
+from .update_dialog import UpdateChecker, UpdateDialog
 from .workers import run_task
 
 PDF_FILTER = "PDF (*.pdf)"
+
+
+def _heavy_object_count(doc) -> int:
+    """Ước lượng độ nặng của trang đầu: số luồng nội dung + số ảnh (không cần vẽ trang)."""
+    try:
+        page = doc[0]
+        return len(page.get_contents()) + len(page.get_images(full=False))
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 class DocumentTab(QWidget):
@@ -54,7 +68,9 @@ class DocumentTab(QWidget):
         super().__init__()
         self.pdf = PdfDocument()
         self.pdf.on_first_signed_edit = on_signed_edit
-        self.view = PdfView(lambda: self.pdf.doc)
+        self.client = RenderClient(self.pdf)
+        self.view = PdfView(lambda: self.pdf.doc, client=self.client)
+        self.view.preview_key = self._preview_key
         self.start = StartPage()
         self._stack = QStackedLayout(self)
         self._stack.setContentsMargins(0, 0, 0, 0)
@@ -63,6 +79,15 @@ class DocumentTab(QWidget):
         self.search_hits: list[tuple[int, fitz.Rect]] = []
         self.search_pos = -1
         self.last_query: str | None = None
+
+    def _preview_key(self, page: int) -> str | None:
+        """Khoá ảnh xem trước lưu trên đĩa (chỉ cho tài liệu đã lưu, chưa sửa)."""
+        from . import preview_cache
+
+        pdf = self.pdf
+        if not pdf.is_open or pdf.path is None or pdf.has_changes() or pdf.encrypted:
+            return None
+        return preview_cache.make_key(pdf.path, page, layer_ops.states(pdf.doc))
 
     @property
     def is_blank(self) -> bool:
@@ -100,13 +125,26 @@ class MainWindow(QMainWindow):
         self.tabs.setElideMode(Qt.ElideMiddle)
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.setCentralWidget(self.tabs)
-        self.thumbs = ThumbnailPanel(lambda: self.pdf.doc)
+        self.thumbs = ThumbnailPanel(
+            lambda: self.pdf.doc,
+            client_provider=lambda: self.tab.client if self.tabs.count() else None)
         dock = QDockWidget("Trang", self)
         dock.setObjectName("thumbs")
         dock.setWidget(self.thumbs)
         dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self.thumb_dock = dock
+        self.layers = LayersPanel()
+        self.layers.toggled.connect(self._on_layer_toggled)
+        self.layers.allToggled.connect(self._on_all_layers)
+        dock = QDockWidget("Lớp", self)
+        dock.setObjectName("layers")
+        dock.setWidget(self.layers)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.tabifyDockWidget(self.thumb_dock, dock)
+        self.thumb_dock.raise_()
+        self.layers_dock = dock
 
         self._build_actions()
         self._build_menus()
@@ -120,6 +158,12 @@ class MainWindow(QMainWindow):
         self.status_lock = QLabel()
         self.statusBar().addPermanentWidget(self.status_lock)
         self.status_page = QLabel()
+        self.status_busy = QLabel(" Đang vẽ trang… ")
+        self.status_busy.setStyleSheet("color:#b45309")
+        self.status_busy.setToolTip("Trang nặng đang được vẽ ở tiến trình riêng – "
+                                    "cửa sổ vẫn dùng bình thường.")
+        self.status_busy.hide()
+        self.statusBar().addPermanentWidget(self.status_busy)
         self.status_zoom = self._zoom_box(compact=True)
         self.statusBar().addPermanentWidget(self.status_page)
         self.statusBar().addPermanentWidget(self.status_zoom)
@@ -129,6 +173,10 @@ class MainWindow(QMainWindow):
         if geo is not None:
             self.restoreGeometry(geo)
         self._update_ui()
+        self._checker: UpdateChecker | None = None
+        self._pending_installer: str | None = None
+        if self._auto_update_enabled() and not os.environ.get("PDFSTUDIO_NO_UPDATE_CHECK"):
+            QTimer.singleShot(5000, lambda: self.check_updates(manual=False))
 
     # ================================================================ hành động
     def _act(self, text: str, slot, shortcut=None, tip: str | None = None,
@@ -199,9 +247,17 @@ class MainWindow(QMainWindow):
         self.a_excel = A("Sang Excel (.xlsx)…", lambda: self.export("excel"), "Ctrl+Shift+E", ico="excel")
         self.a_images = A("Sang ảnh (PNG/JPG)…", lambda: self.export("images"), ico="image")
         self.a_text = A("Sang văn bản (.txt)…", lambda: self.export("text"), ico="text_file")
+        self.a_pptx = A("Sang PowerPoint (.pptx)…", lambda: self.export("pptx"), "Ctrl+Shift+K",
+                        ico="powerpoint")
         self.a_help = A("Hướng dẫn sử dụng", self.show_help, QKeySequence.HelpContents, ico="help",
                         tip="Mở tài liệu hướng dẫn sử dụng")
         self.a_about = A("Giới thiệu", self.about, ico="info")
+        self.a_update = A("Kiểm tra cập nhật…", lambda: self.check_updates(manual=True), ico="update",
+                          tip="Kiểm tra phiên bản mới trên GitHub")
+        self.a_auto_update = QAction("Tự động kiểm tra cập nhật khi khởi động", self)
+        self.a_auto_update.setCheckable(True)
+        self.a_auto_update.setChecked(self._auto_update_enabled())
+        self.a_auto_update.toggled.connect(lambda on: self.settings.setValue("update/auto", on))
         # Chữ ký
         self.a_sig_new = A("Thêm chữ ký mới…", self.signature_new, ico="signature_add")
         self.a_sig_manage = A("Quản lý chữ ký…", self.signature_manage, ico="signature_manage")
@@ -316,16 +372,23 @@ class MainWindow(QMainWindow):
                   self.a_zoom_custom):
             m.addAction(a)
         m.addAction(self.thumb_dock.toggleViewAction())
+        a = self.layers_dock.toggleViewAction()
+        a.setText("Lớp (hiện/ẩn lớp nội dung)")
+        a.setIcon(icon("layers"))
+        m.addAction(a)
         m = mb.addMenu("C&huyển đổi")
         m.addAction(self.a_to_pdf)
         m.addSeparator()
-        for a in (self.a_word, self.a_excel, self.a_images, self.a_text):
+        for a in (self.a_word, self.a_excel, self.a_pptx, self.a_images, self.a_text):
             m.addAction(a)
         m = mb.addMenu("Côn&g cụ")
         m.addAction(self.a_ocr)
         m.addAction(self.a_compare)
         m = mb.addMenu("Trợ &giúp")
         m.addAction(self.a_help)
+        m.addSeparator()
+        m.addAction(self.a_update)
+        m.addAction(self.a_auto_update)
         m.addSeparator()
         m.addAction(self.a_about)
 
@@ -355,6 +418,7 @@ class MainWindow(QMainWindow):
 
         # Nhóm chức năng chính hiển thị cả chữ cho dễ tìm
         for a, label in ((self.a_to_pdf, "Tạo PDF"), (self.a_word, "Word"), (self.a_excel, "Excel"),
+                         (self.a_pptx, "PowerPoint"),
                          (self.a_ocr, "OCR"), (self.a_compare, "So sánh")):
             btn = QToolButton()
             btn.setDefaultAction(a)
@@ -425,6 +489,7 @@ class MainWindow(QMainWindow):
         v.inkDrawn.connect(self._on_ink)
         v.toolCancelled.connect(lambda: self.set_tool(Tool.HAND))
         v.currentPageChanged.connect(self._on_page_changed)
+        v.renderBusy.connect(lambda b, t=tab: self.status_busy.setVisible(b) if t is self.tab else None)
         v.zoomChanged.connect(lambda z, t=tab: self._show_zoom(z) if t is self.tab else None)
         st = tab.start
         st.openRequested.connect(self.open_dialog)
@@ -454,7 +519,9 @@ class MainWindow(QMainWindow):
             tool = Tool.HAND
             self.tool_actions[Tool.HAND].setChecked(True)
         self.view.set_tool(tool)
+        self.status_busy.setVisible(self.view._busy)
         self.thumbs.rebuild()
+        self._refresh_layers()
         self._update_ui()
         self._on_page_changed(self.view.current_page())
 
@@ -473,6 +540,7 @@ class MainWindow(QMainWindow):
             self._closed.append(str(tab.pdf.path))
             del self._closed[:-20]
         tab.pdf.close()
+        tab.client.close()
         if self.tabs.count() > 1:
             self.tabs.removeTab(index)
             tab.deleteLater()
@@ -634,7 +702,7 @@ class MainWindow(QMainWindow):
         for a in (self.a_save, self.a_save_as, self.a_close, self.a_split, self.a_insert_pdf,
                   self.a_find, self.a_replace, self.a_rot_l, self.a_rot_r, self.a_del_page,
                   self.a_blank, self.a_dup, self.a_extract, self.a_word, self.a_excel,
-                  self.a_images, self.a_text, self.a_ocr, self.a_zoom_in, self.a_zoom_out,
+                  self.a_images, self.a_text, self.a_pptx, self.a_ocr, self.a_zoom_in, self.a_zoom_out,
                   self.a_fit_w, self.a_fit_p, self.a_actual, self.a_zoom_custom,
                   self.a_dsign, self.a_dverify,
                   *self.tool_actions.values()):
@@ -715,7 +783,7 @@ class MainWindow(QMainWindow):
             (P(fitz.PDF_PERM_PRINT), [self.a_print, self.a_preview]),
             (assemble, [self.a_rot_l, self.a_rot_r, self.a_del_page, self.a_blank, self.a_dup,
                         self.a_insert_pdf]),
-            (copy, [self.a_word, self.a_excel, self.a_images, self.a_text, self.a_extract,
+            (copy, [self.a_word, self.a_excel, self.a_images, self.a_text, self.a_pptx, self.a_extract,
                     self.a_split, self.a_ocr]),
             (form, [self.a_dsign, self.tool_actions[Tool.DIGITAL_SIGN]]),
         ]
@@ -740,7 +808,39 @@ class MainWindow(QMainWindow):
     def _after_structure_change(self) -> None:
         self.view.reload()
         self.thumbs.rebuild()
+        self._refresh_layers()
         self._update_ui()
+
+    # ============================================================ lớp nội dung
+    def _refresh_layers(self) -> None:
+        self.layers.set_layers(layer_ops.list_layers(self.pdf.doc) if self.pdf.is_open else [])
+
+    def _apply_layer_change(self) -> None:
+        self.tab.client.send_layers()
+        self.view.invalidate_render()
+        self.thumbs.invalidate_all()
+        self._refresh_layers()
+        self._update_ui()
+
+    def _on_layer_toggled(self, number: int, on: bool) -> None:
+        if not self.pdf.is_open:
+            return
+        try:
+            self.pdf.set_layer_visible(number, on)
+        except Exception as e:  # noqa: BLE001
+            self._error(f"Không đổi được lớp:\n{e}")
+        self._apply_layer_change()
+
+    def _on_all_layers(self, show: bool) -> None:
+        if not self.pdf.is_open:
+            return
+        for lay in layer_ops.list_layers(self.pdf.doc):
+            if lay.toggleable and lay.kind == "checkbox" and lay.on != show:
+                try:
+                    self.pdf.set_layer_visible(lay.number, show)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._apply_layer_change()
 
     def _after_page_change(self, index: int) -> None:
         self.view.refresh_page(index)
@@ -783,9 +883,17 @@ class MainWindow(QMainWindow):
             created = self._new_tab()
             self.tabs.setCurrentWidget(created)
         password = None
+        size_mb = Path(path).stat().st_size / 1e6 if Path(path).is_file() else 0
+        if size_mb > 30:
+            self.statusBar().showMessage(f"Đang mở {Path(path).name} ({size_mb:.0f} MB)…")
+            QApplication.processEvents()
         while True:
             try:
-                self.pdf.open(path, password)
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    self.pdf.open(path, password)
+                finally:
+                    QApplication.restoreOverrideCursor()
                 break
             except PasswordRequired:
                 password, ok = QInputDialog.getText(
@@ -804,9 +912,20 @@ class MainWindow(QMainWindow):
         self.view.zoom = 1.25
         self.view.reload(keep_position=False)
         self.thumbs.rebuild()
+        self._refresh_layers()
         self._update_ui()
         self._on_page_changed(0)
-        if self.pdf.signed:
+        n_layers = sum(1 for lay in layer_ops.list_layers(self.pdf.doc) if lay.kind != "label")
+        heavy = _heavy_object_count(self.pdf.doc)
+        if heavy >= 20000:
+            self.statusBar().showMessage(
+                f"Bản đồ có khoảng {heavy:,} đối tượng nên lần đầu mở mất vài giây (cửa sổ vẫn dùng "
+                "được). Mẹo: khi xuất PDF từ MapInfo/GIS, dùng màu tô đặc thay cho mẫu tô (gạch "
+                "chéo, chấm…) để file nhẹ hơn nhiều.".replace(",", "."), 15000)
+        elif n_layers:
+            self.statusBar().showMessage(
+                f"Tài liệu có {n_layers} lớp nội dung – bật/tắt ở bảng Lớp (Xem ▸ Lớp).", 10000)
+        elif self.pdf.signed:
             self.statusBar().showMessage(
                 "Tài liệu có chữ ký số – xem tại Chữ ký ▸ Kiểm tra chữ ký số. "
                 "Chỉnh sửa sẽ làm chữ ký mất hiệu lực.", 10000)
@@ -869,8 +988,17 @@ class MainWindow(QMainWindow):
                 return
         self.settings.setValue("geometry", self.saveGeometry())
         for i in range(self.tabs.count()):
+            self.tabs.widget(i).client.close()
             self.tabs.widget(i).pdf.close()
+        RenderService.instance().shutdown()
+        if self._checker is not None:
+            self._checker.wait(2000)
         e.accept()
+        if self._pending_installer:
+            try:
+                updater.launch_installer(self._pending_installer)
+            except OSError as err:
+                QMessageBox.critical(None, "Cập nhật", f"Không chạy được bộ cài:\n{err}")
 
     def dragEnterEvent(self, e) -> None:
         if e.mimeData().hasUrls():
@@ -1362,7 +1490,11 @@ class MainWindow(QMainWindow):
             return
         if self.tab.last_query != q:
             self.tab.last_query = q
-            self.tab.search_hits = text_edit.search(self.pdf.doc, q)
+            self.tab.search_hits = self._search_with_progress(q)
+            if self.tab.search_hits is None:          # người dùng huỷ
+                self.tab.last_query = None
+                self.tab.search_hits = []
+                return
             self.tab.search_pos = -1
             self.view.show_marks(self.tab.search_hits)
         if not self.tab.search_hits:
@@ -1373,6 +1505,27 @@ class MainWindow(QMainWindow):
         self.view.go_to_page(page)
         self.statusBar().showMessage(
             f"Kết quả {self.tab.search_pos + 1}/{len(self.tab.search_hits)} – trang {page + 1}", 4000)
+
+    def _search_with_progress(self, q: str):
+        """Tìm trên toàn tài liệu; tài liệu dài có thanh tiến độ và nút Huỷ (không treo)."""
+        n = self.pdf.page_count
+        if n <= 30:
+            return text_edit.search(self.pdf.doc, q)
+        prog = QProgressDialog("Đang tìm…", "Huỷ", 0, n, self)
+        prog.setWindowTitle("Tìm kiếm")
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(500)
+
+        def step(i: int, total: int) -> bool:
+            prog.setValue(i)
+            prog.setLabelText(f"Đang tìm \"{q}\" – trang {i + 1}/{total}")
+            QApplication.processEvents()
+            return not prog.wasCanceled()
+
+        try:
+            return text_edit.search(self.pdf.doc, q, progress=step)
+        finally:
+            prog.close()
 
     def find_replace(self) -> None:
         dlg = FindReplaceDialog(self)
@@ -1413,13 +1566,20 @@ class MainWindow(QMainWindow):
                 fn, kw = convert.to_images, dict(src=src, out_dir=out, dpi=dlg.dpi.value(),
                                                  fmt=dlg.fmt.currentText(), pages=pages)
             else:
-                ext = {"word": ".docx", "excel": ".xlsx", "text": ".txt"}[kind]
-                filt = {"word": "Word (*.docx)", "excel": "Excel (*.xlsx)", "text": "Text (*.txt)"}[kind]
+                ext = {"word": ".docx", "excel": ".xlsx", "text": ".txt", "pptx": ".pptx"}[kind]
+                filt = {"word": "Word (*.docx)", "excel": "Excel (*.xlsx)", "text": "Text (*.txt)",
+                        "pptx": "PowerPoint (*.pptx)"}[kind]
                 out, _ = QFileDialog.getSaveFileName(self, "Lưu", self._suggest(ext), filt)
                 if not out:
                     raise _Abort
                 if kind == "word":
                     fn, kw = convert.to_word, dict(src=src, dst=out, pages=pages)
+                elif kind == "pptx":
+                    from ..core import to_pptx
+                    fn, kw = to_pptx.to_pptx, dict(
+                        src=src, dst=out, pages=pages, mode=dlg.mode.currentData(),
+                        dpi=dlg.dpi.value(), slide=dlg.slide.currentData(),
+                        notes=dlg.notes.isChecked())
                 elif kind == "excel":
                     fn, kw = convert.to_excel, dict(
                         src=src, dst=out, pages=pages, mode=dlg.mode.currentData(),
@@ -1438,6 +1598,8 @@ class MainWindow(QMainWindow):
         def done(result) -> None:
             _cleanup(src, is_tmp)
             msg = f"Đã xuất xong:\n{out}"
+            if kind == "pptx" and isinstance(result, dict):
+                msg += f"\n\n{result['slides']} trang chiếu · {result['text_boxes']} hộp chữ sửa được"
             if kind == "excel" and isinstance(result, dict):
                 msg += f"\n\nBảng: {result['tables']} · Trang lấy theo chữ: {result['text_pages']}"
             if QMessageBox.question(self, "Hoàn tất", msg + "\n\nMở kết quả?") == QMessageBox.Yes:
@@ -1542,6 +1704,84 @@ class MainWindow(QMainWindow):
     def show_help(self) -> None:
         from .help_window import HelpWindow
         HelpWindow.show_manual(self)
+
+    # ============================================================ cập nhật
+    def _auto_update_enabled(self) -> bool:
+        return str(self.settings.value("update/auto", True)).lower() not in ("false", "0")
+
+    def check_updates(self, manual: bool = True) -> None:
+        """manual=False: kiểm tra nền lúc khởi động, tối đa 1 lần/ngày, im lặng khi không có gì mới."""
+        import time
+        if self._checker is not None and self._checker.isRunning():
+            return
+        if not manual:
+            last = float(self.settings.value("update/last_check", 0) or 0)
+            if time.time() - last < updater.CHECK_INTERVAL_H * 3600:
+                return
+        checker = UpdateChecker(self)
+        self._checker = checker
+        if manual:
+            self.statusBar().showMessage("Đang kiểm tra cập nhật…")
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+
+        def finish() -> None:
+            if manual:
+                QApplication.restoreOverrideCursor()
+                self.statusBar().clearMessage()
+            self.settings.setValue("update/last_check", time.time())
+
+        def found(rel) -> None:
+            finish()
+            if not manual and str(self.settings.value("update/skip", "")) == rel.version:
+                return
+            self._offer_update(rel)
+
+        def latest() -> None:
+            finish()
+            if manual:
+                QMessageBox.information(self, "Kiểm tra cập nhật",
+                                        f"Bạn đang dùng phiên bản mới nhất ({__version__}).")
+
+        def failed(msg: str) -> None:
+            if manual:
+                QApplication.restoreOverrideCursor()
+                self.statusBar().clearMessage()
+                QMessageBox.warning(self, "Kiểm tra cập nhật", msg)
+
+        checker.found.connect(found)
+        checker.latest.connect(latest)
+        checker.failed.connect(failed)
+        checker.start()
+
+    def _offer_update(self, rel) -> None:
+        dlg = UpdateDialog(rel, updater.can_self_install(), self)
+        dlg.exec()
+        if dlg.choice == "skip":
+            self.settings.setValue("update/skip", rel.version)
+        elif dlg.choice == "open_page":
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl(rel.page_url))
+        elif dlg.choice == "install":
+            self._download_update(rel)
+
+    def _download_update(self, rel) -> None:
+        dest = Path(QStandardPaths.writableLocation(QStandardPaths.TempLocation)) / "PDFStudio_update"
+
+        def done(path: str) -> None:
+            if QMessageBox.question(
+                    self, "Sẵn sàng cập nhật",
+                    f"Đã tải xong PDF Studio {rel.version}.\n\nĐóng PDF Studio và cài đặt ngay? "
+                    "Ứng dụng sẽ hỏi lưu các tài liệu chưa lưu, rồi tự mở lại sau khi cài xong.",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+                self.statusBar().showMessage(f"Bộ cài đã tải về: {path}", 15000)
+                return
+            self._pending_installer = path
+            if not self.close():            # người dùng huỷ ở bước hỏi lưu
+                self._pending_installer = None
+
+        run_task(self, "Đang tải bản cập nhật…", updater.download, done,
+                 lambda m: self._error(m, "Tải bản cập nhật thất bại"), rel=rel, dest_dir=str(dest))
 
     def about(self) -> None:
         from PySide6 import __version__ as qt_version

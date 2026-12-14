@@ -64,10 +64,11 @@ def render_to_printer(printer: QPrinter, pdf: PdfDocument, pages: list[int], dpi
             if n > 0:
                 printer.newPage()
             page = pdf.page(pno)
-            img = _page_image(page, dpi, annots, gray)
             rot, x, y, w, h = place_on_paper(page.rect.width, page.rect.height,
                                              paper.width(), paper.height(),
                                              auto_rotate, fit, unit)
+            img = _page_image(page, _print_dpi(page.rect.width, page.rect.height, w, h,
+                                               printer.resolution(), dpi), annots, gray)
             if rot:
                 img = img.transformed(QTransform().rotate(90), Qt.SmoothTransformation)
             painter.drawImage(QRectF(x, y, w, h), img)
@@ -76,6 +77,21 @@ def render_to_printer(printer: QPrinter, pdf: PdfDocument, pages: list[int], dpi
         if prog is not None:
             prog.close()
     return True
+
+
+MAX_PRINT_PX = 60_000_000      # trần điểm ảnh mỗi trang in (bản đồ A0 in ra A4 không cạn RAM)
+
+
+def _print_dpi(page_w: float, page_h: float, w_dev: float, h_dev: float,
+               resolution: float, dpi: float) -> float:
+    """DPI vẽ trang sao cho trên GIẤY đạt `dpi` – trang A0 in thu nhỏ ra A4 chỉ cần ảnh cỡ A4.
+
+    w_dev, h_dev: kích thước trang khi đặt lên giấy (điểm ảnh máy in)."""
+    long_paper_px = max(w_dev, h_dev) * dpi / max(resolution, 1)
+    eff = 72.0 * long_paper_px / max(page_w, page_h, 1)
+    if page_w * page_h * (eff / 72.0) ** 2 > MAX_PRINT_PX:
+        eff = 72.0 * (MAX_PRINT_PX / (page_w * page_h)) ** 0.5
+    return max(36.0, eff)
 
 
 def _allowed(pdf: PdfDocument, parent: QWidget) -> int | None:
@@ -147,6 +163,7 @@ class PrintDialog(QDialog):
         self.printer.setDocName(pdf.path.stem if pdf.path else "PDF Studio")
         self.printer.setFullPage(False)
         self.use_native = False
+        self._cache: dict = {}            # ảnh xem trước đã vẽ: (trang, chú thích, xám) -> (dpi, ảnh)
         self._pages: list[int] = []
         self._pos = 0
         self.setWindowTitle("In – " + (pdf.path.name if pdf.path else "tài liệu"))
@@ -409,8 +426,18 @@ class PrintDialog(QDialog):
         # độ phân giải vừa đủ cho khung xem trước (nét cả trên màn hình phóng to)
         target = max(w, h) * pv.scale() * self.devicePixelRatioF()
         dpi = min(200, max(36, 72 * target / max(page.rect.width, page.rect.height)))
-        pv.image = _page_image(page, dpi, self.cb_annots.isChecked(),
-                               self.cb_color.currentData() == QPrinter.GrayScale)
+        gray = self.cb_color.currentData() == QPrinter.GrayScale
+        key = (pno, self.cb_annots.isChecked(), gray)
+        cached = self._cache.get(key)
+        if cached is None or cached[0] < dpi * 0.8:
+            # Trang nặng (bản đồ) mất vài giây mới vẽ xong: chỉ vẽ một lần cho mỗi trang
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                cached = (dpi, _page_image(page, dpi, key[1], gray))
+            finally:
+                QApplication.restoreOverrideCursor()
+            self._cache[key] = cached
+        pv.image = cached[1]
         pv.place = (rot, x, y, w, h)
         self.lb_pos.setText(f"  Trang {pno + 1}  ({self._pos + 1}/{len(self._pages)})  ")
         self.bt_prev.setEnabled(self._pos > 0)
