@@ -37,12 +37,17 @@ class ThumbnailPanel(QListWidget):
         self.setDefaultDropAction(Qt.MoveAction)
         self.setSpacing(6)
         self.setMinimumWidth(THUMB_W + 40)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.itemClicked.connect(lambda it: self.pageActivated.emit(self.row(it)))
         self.model().rowsMoved.connect(self._on_rows_moved)
         self._timer = QTimer(self, singleShot=True, interval=60)
         self._timer.timeout.connect(self._request_visible)
         self.verticalScrollBar().valueChanged.connect(lambda _v: self._timer.start())
         self._suppress = False
+
+    def sizeHint(self) -> QSize:
+        """Độ rộng mặc định của khung Trang: vừa hình thu nhỏ + thanh cuộn."""
+        return QSize(THUMB_W + 56, 400)
 
     def _bind_client(self) -> None:
         client = self._client_provider()

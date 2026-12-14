@@ -3,7 +3,7 @@
 ; Đầu vào: thư mục dist\PDFStudio do build_exe.bat tạo ra.
 
 #define AppName "PDF Studio"
-#define AppVersion "1.1.0"
+#define AppVersion "1.1.1"
 #define AppPublisher "Công ty Cổ phần thương mại công nghệ Xuân Mai Green"
 #define AppExe "PDFStudio.exe"
 #define ProgId "PDFStudio.Document"
@@ -38,10 +38,17 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Tạo lối tắt trên màn hình nền (Desktop)"; GroupDescription: "Lối tắt:"
+Name: "ocr"; Description: "Cài kèm nhận dạng chữ OCR tiếng Việt (Tesseract)"; GroupDescription: "Thành phần:"
 Name: "pdfassoc"; Description: "Đăng ký PDF Studio để mở file PDF (chọn làm mặc định trong Settings của Windows)"; GroupDescription: "Tích hợp với Windows:"
 
 [Files]
-Source: "..\dist\PDFStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\PDFStudio\*"; DestDir: "{app}"; Excludes: "\tesseract\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Tesseract OCR kèm sẵn (do build_exe.bat chép vào dist\PDFStudio\tesseract)
+Source: "..\dist\PDFStudio\tesseract\*"; DestDir: "{app}\tesseract"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Tasks: ocr
+
+[InstallDelete]
+; Bỏ chọn OCR khi cài lại/cập nhật → gỡ bản Tesseract đã kèm trước đó
+Type: filesandordirs; Name: "{app}\tesseract"; Tasks: not ocr
 
 [Icons]
 Name: "{group}\PDF Studio"; Filename: "{app}\{#AppExe}"

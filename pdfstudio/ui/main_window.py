@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import pymupdf as fitz  # PyMuPDF
-from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QTabWidget,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QTa
 
 from .. import APP_NAME, __version__
 from ..core import annotations as ann
-from ..core import convert, ocr, text_edit
+from ..core import convert, ocr, ocr_export, text_edit
 from ..core import layers as layer_ops
 from ..core import to_pdf as tp
 from ..core import updater
@@ -48,6 +48,7 @@ from .zoom_box import ZoomBox
 from .to_pdf_dialog import ConvertToPdfDialog
 from .update_dialog import UpdateChecker, UpdateDialog
 from .workers import run_task
+from .app_settings import app_settings
 
 PDF_FILTER = "PDF (*.pdf)"
 
@@ -107,7 +108,7 @@ class DocumentTab(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.settings = QSettings("PDFStudio", "PDFStudio")
+        self.settings = app_settings()
         self._children: list[CompareWindow] = []
         data_dir = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
         self.sig_store = SignatureStore(Path(data_dir) / "signatures")
@@ -145,6 +146,14 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self.thumb_dock, dock)
         self.thumb_dock.raise_()
         self.layers_dock = dock
+        # Khung Trang/Lớp chỉ hiện khi có tài liệu; nhớ lựa chọn bật/tắt của người dùng
+        self._dock_want = {
+            d: str(self.settings.value(f"dock/{d.objectName()}", True)).lower() not in ("false", "0")
+            for d in (self.thumb_dock, self.layers_dock)}
+        self._docks_sized = False
+        for d in (self.thumb_dock, self.layers_dock):
+            d.hide()
+            d.installEventFilter(self)          # bấm × trên khung = người dùng tắt khung đó
 
         self._build_actions()
         self._build_menus()
@@ -371,6 +380,9 @@ class MainWindow(QMainWindow):
         for a in (self.a_zoom_in, self.a_zoom_out, self.a_actual, self.a_fit_w, self.a_fit_p,
                   self.a_zoom_custom):
             m.addAction(a)
+        for d in (self.thumb_dock, self.layers_dock):
+            d.toggleViewAction().triggered.connect(
+                lambda on, d=d: self._set_dock_wanted(d, on))
         m.addAction(self.thumb_dock.toggleViewAction())
         a = self.layers_dock.toggleViewAction()
         a.setText("Lớp (hiện/ẩn lớp nội dung)")
@@ -697,6 +709,36 @@ class MainWindow(QMainWindow):
             self._pending_dsign = None
 
     # ============================================================ trạng thái
+    # ------------------------------------------------ khung Trang / Lớp
+    def eventFilter(self, obj, ev) -> bool:
+        from PySide6.QtCore import QEvent
+        if ev.type() == QEvent.Close and obj in getattr(self, "_dock_want", {}):
+            self._set_dock_wanted(obj, False)
+        return super().eventFilter(obj, ev)
+
+    def _set_dock_wanted(self, dock, on: bool) -> None:
+        self._dock_want[dock] = on
+        self.settings.setValue(f"dock/{dock.objectName()}", on)
+
+    def _sync_docks(self, has_doc: bool) -> None:
+        """Ẩn khung Trang/Lớp khi chưa mở tài liệu; hiện lại (đúng độ rộng đã lưu) khi mở."""
+        shown = False
+        for d in (self.thumb_dock, self.layers_dock):
+            d.toggleViewAction().setEnabled(has_doc)
+            want = has_doc and self._dock_want.get(d, True)
+            if d.isHidden() == want:          # cần đổi trạng thái
+                d.setVisible(want)
+                shown = shown or want
+        if shown:
+            if self._dock_want.get(self.thumb_dock, True):
+                self.thumb_dock.raise_()
+            if not self._docks_sized:
+                self._docks_sized = True
+                w = int(self.settings.value("dock/width", 0) or 0) or self.thumbs.sizeHint().width()
+                w = max(self.thumbs.minimumWidth(), min(w, 480))
+                QTimer.singleShot(0, lambda: self.resizeDocks(
+                    [self.thumb_dock], [w], Qt.Horizontal))
+
     def _update_ui(self) -> None:
         has = self.pdf.is_open
         for a in (self.a_save, self.a_save_as, self.a_close, self.a_split, self.a_insert_pdf,
@@ -712,6 +754,7 @@ class MainWindow(QMainWindow):
                   self.a_print, self.a_preview):
             a.setEnabled(has)
         self.a_reopen.setEnabled(bool(self._closed))
+        self._sync_docks(has)
         self.a_undo.setEnabled(has and self.pdf.can_undo())
         self.a_redo.setEnabled(has and self.pdf.can_redo())
         if has:
@@ -987,6 +1030,8 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
         self.settings.setValue("geometry", self.saveGeometry())
+        if self.thumb_dock.isVisible():
+            self.settings.setValue("dock/width", self.thumb_dock.width())
         for i in range(self.tabs.count()):
             self.tabs.widget(i).client.close()
             self.tabs.widget(i).pdf.close()
@@ -1621,7 +1666,9 @@ class MainWindow(QMainWindow):
         except ValueError as e:
             self._error(str(e))
             return
-        out, _ = QFileDialog.getSaveFileName(self, "Lưu PDF sau OCR", self._suggest("_ocr.pdf"), PDF_FILTER)
+        fmt = dlg.fmt.currentData()
+        _label, ext, filt = ocr_export.FORMATS[fmt]
+        out, _ = QFileDialog.getSaveFileName(self, "Lưu kết quả OCR", self._suggest("_ocr" + ext), filt)
         if not out:
             return
         src, is_tmp = self.pdf.source_path_for_processing()
@@ -1631,15 +1678,18 @@ class MainWindow(QMainWindow):
             if QMessageBox.question(
                     self, "OCR xong",
                     f"Đã OCR {stats['ocr']} trang, giữ nguyên {stats['skipped']} trang.\n"
-                    f"Mở file kết quả?") == QMessageBox.Yes:
-                self.open_file(out)
+                    f"Kết quả: {out}\n\nMở file kết quả?") == QMessageBox.Yes:
+                if fmt == "pdf":
+                    self.open_file(out)
+                else:
+                    _open_external(out)
 
         def fail(m: str) -> None:
             _cleanup(src, is_tmp)
             self._error(m, "OCR thất bại")
 
-        run_task(self, "Đang nhận dạng chữ…", ocr.ocr_document, done, fail,
-                 src_path=src, dst_path=out, lang=dlg.lang.currentText().strip(),
+        run_task(self, "Đang nhận dạng chữ…", ocr_export.ocr_export, done, fail,
+                 src_path=src, dst_path=out, fmt=fmt, lang=dlg.lang.currentText().strip(),
                  dpi=dlg.dpi.value(), skip_text_pages=dlg.skip.isChecked(), pages=pages)
 
     # ============================================================= so sánh

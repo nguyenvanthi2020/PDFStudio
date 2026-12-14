@@ -25,7 +25,9 @@ pyinstaller --noconfirm --clean --windowed ^
 REM Bieu tuong cho file .pdf khi PDF Studio la ung dung mac dinh
 copy /y assets\pdf_document.ico dist\PDFStudio\ >nul
 
+REM Kem Tesseract OCR (lay tu ban da cai tren may dong goi: C:\Program Files\Tesseract-OCR)
+python tools\bundle_tesseract.py dist\PDFStudio\tesseract
+
 echo.
 echo Xong. File chay: dist\PDFStudio\PDFStudio.exe
-echo Luu y: Tesseract OCR can cai rieng tren may su dung (xem README).
 if /i not "%1"=="nopause" pause

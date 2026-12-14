@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 
 from ..core import to_pdf as tp
 from .icons import icon
+from .app_settings import app_settings
 
 _KIND_ICON = {"image": "image", "word": "word", "excel": "excel", "powerpoint": "powerpoint",
               "text": "text_file", "pdf": "open"}
@@ -57,7 +58,7 @@ class ConvertToPdfDialog(QDialog):
         self.setWindowTitle("Tạo PDF từ tệp khác")
         self.setWindowIcon(icon("to_pdf"))
         self.resize(760, 640)
-        self.settings = QSettings("PDFStudio", "PDFStudio")
+        self.settings = app_settings()
         self.status = tp.engines_status()
         self.options: tp.ConvertOptions | None = None
         self.open_after = True

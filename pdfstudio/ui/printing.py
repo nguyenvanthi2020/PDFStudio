@@ -8,7 +8,7 @@ Vẫn có nút mở hộp thoại in của Windows cho các tuỳ chọn riêng 
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSettings, Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPageLayout, QPageSize, QPainter, QPen, QTransform
 from PySide6.QtPrintSupport import (QAbstractPrintDialog, QPrintDialog, QPrinter,
                                     QPrinterInfo)
@@ -24,6 +24,7 @@ from ..core.document import PdfDocument
 from ..utils import (expand_copies, pages_for_print, parse_page_ranges, place_on_paper,
                      same_paper)
 from .icons import icon
+from .app_settings import app_settings
 
 MAX_DPI = 300          # đủ nét cho bản in văn phòng, không quá nặng bộ nhớ
 LOW_DPI = 150          # khi file chỉ cho phép in chất lượng thấp
@@ -158,7 +159,7 @@ class PrintDialog(QDialog):
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.pdf, self.current, self.max_dpi = pdf, current_page, max_dpi
-        self.settings = QSettings("PDFStudio", "PDFStudio")
+        self.settings = app_settings()
         self.printer = QPrinter(QPrinter.HighResolution)
         self.printer.setDocName(pdf.path.stem if pdf.path else "PDF Studio")
         self.printer.setFullPage(False)

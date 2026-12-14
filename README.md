@@ -17,7 +17,7 @@
 | In | Hộp thoại In riêng có xem trước trực tiếp: chọn máy in, trang (vd 1-3, 5), số bản, sắp bộ, khổ giấy, hướng, vừa khổ/kích thước thật, màu/đen trắng, in hai mặt; vẫn mở được hộp thoại in của Windows |
 | Bảo mật | Mật khẩu mở file và giới hạn quyền (AES-256), mức bảo vệ nhanh: chống in / chống sao chép / chống chỉnh sửa / chỉ xem, dấu bản quyền (watermark), chuyển trang thành ảnh, gỡ bảo mật bằng mật khẩu chủ, che thông tin vĩnh viễn (vùng chọn, cụm từ, mẫu email/điện thoại/CCCD), xoá thông tin ẩn, xem trạng thái bảo mật |
 | Sửa chữ có sẵn | Bấm vào chữ để sửa; tìm và thay thế trên toàn tài liệu |
-| OCR | Biến PDF scan thành PDF có lớp chữ (Tesseract, `vie+eng`), có thể bỏ qua trang đã có chữ |
+| OCR | Biến PDF scan thành PDF có lớp chữ, hoặc xuất thẳng ra Word, Excel, PowerPoint, TXT (Tesseract `vie+eng` kèm sẵn), có thể bỏ qua trang đã có chữ |
 | So sánh | So hai bản theo dòng rồi theo từ, hiển thị song song có cuộn đồng bộ, tô đỏ/xanh chỗ khác, xuất báo cáo HTML và PDF đã tô màu |
 | Tạo PDF | Từ Word, Excel, PowerPoint (qua Microsoft Office hoặc LibreOffice nếu có; .docx/.xlsx/.csv còn có cách đơn giản có sẵn), ảnh (JPG/PNG/TIFF nhiều trang/WebP…, tự xoay theo EXIF, chọn khổ giấy/lề) và .txt; gộp thành một PDF có dấu trang hoặc mỗi tệp một PDF; kéo thả tệp vào cửa sổ |
 | Chuyển đổi | Từ PDF sang PowerPoint (.pptx: sửa được chữ hoặc giữ nguyên hình thức), Word (.docx, giữ bố cục qua pdf2docx), Excel (.xlsx: nhận bảng tự động, tự đổi số kiểu VN `1.234,5`), ảnh PNG/JPG, văn bản .txt |
@@ -39,7 +39,9 @@ Nếu PowerShell báo *running scripts is disabled*, chạy một lần `Set-Exe
 
 Cần Python 3.10 trở lên.
 
-### Cài Tesseract cho OCR (chỉ cần nếu dùng OCR)
+### Tesseract cho OCR
+
+Người dùng bộ cài **không cần cài gì thêm**: bộ cài đã kèm Tesseract và gói tiếng Việt (thành phần *Cài kèm nhận dạng chữ OCR tiếng Việt*, chọn sẵn). Chỉ cần cài Tesseract khi chạy từ mã nguồn, và trên **máy đóng gói** (để `build_exe.bat` chép vào bộ cài):
 
 1. Tải bộ cài từ https://github.com/UB-Mannheim/tesseract/wiki
 2. Khi cài, ở mục *Additional language data*, tích **Vietnamese**.
@@ -49,7 +51,7 @@ Cần Python 3.10 trở lên.
 
 1. Cài [Inno Setup 6](https://jrsoftware.org/isdl.php).
 2. Trong PowerShell (venv đã kích hoạt): `.\build_installer.bat`
-3. Kết quả: `dist_installer\PDFStudio_Setup_1.1.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
+3. Kết quả: `dist_installer\PDFStudio_Setup_1.1.1.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
 
 Sau khi cài: *Tệp ▸ Đặt làm ứng dụng mặc định cho PDF…* (hoặc tuỳ chọn cuối bộ cài) mở trang Settings của Windows để chọn PDF Studio làm mặc định. Windows không cho phần mềm tự đặt mình làm mặc định – bước chọn cuối do người dùng bấm.
 
@@ -70,7 +72,7 @@ python -m pip install -r requirements-dev.txt
 .\build_exe.bat
 ```
 
-Kết quả nằm ở `dist\PDFStudio\PDFStudio.exe`. Máy dùng chức năng OCR vẫn phải cài Tesseract riêng.
+Kết quả nằm ở `dist\PDFStudio\PDFStudio.exe`. Cuối quá trình, `tools\bundle_tesseract.py` chép Tesseract đã cài trên máy (tesseract.exe, DLL, gói `vie`, `eng`, `osd`, cấu hình tạo PDF) vào `dist\PDFStudio\tesseract`; nếu máy chưa cài Tesseract, script báo cảnh báo và bộ cài sẽ không kèm OCR. Thứ tự ứng dụng tìm Tesseract: biến `TESSERACT_CMD` → bản kèm trong thư mục cài → bản cài trên máy.
 
 ## Chữ ký
 
@@ -130,7 +132,7 @@ File hướng dẫn được đóng gói trong `pdfstudio/assets/huong_dan_su_du
 
 PDF Studio là phần mềm miễn phí, mã nguồn mở theo giấy phép **GNU AGPL-3.0** (xem file `LICENSE`): ai cũng được dùng, sao chép, sửa đổi và phân phối lại, với điều kiện bản phân phối lại cũng công khai mã nguồn theo cùng giấy phép.
 
-Thư viện bên thứ ba chính: PyMuPDF (AGPL-3.0), pdf2docx (GPL-3.0), PySide6/Qt (LGPL-3.0), pyHanko (MIT), openpyxl (MIT), Pillow (MIT-CMU), Tesseract OCR (Apache-2.0, cài riêng).
+Thư viện bên thứ ba chính: PyMuPDF (AGPL-3.0), pdf2docx (GPL-3.0), PySide6/Qt (LGPL-3.0), pyHanko (MIT), openpyxl (MIT), Pillow (MIT-CMU), Tesseract OCR (Apache-2.0, kèm trong bộ cài).
 
 ## Tác giả
 

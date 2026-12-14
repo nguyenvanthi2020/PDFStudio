@@ -1,6 +1,6 @@
 """PDF Studio – đọc, chỉnh sửa, ký, bảo mật, OCR, so sánh và chuyển đổi PDF sang Word/Excel."""
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 APP_NAME = "PDF Studio"
 
 AUTHOR_NAME = "Nguyễn Văn Thị"
@@ -14,7 +14,7 @@ THIRD_PARTY = [
     ("PyMuPDF", "AGPL-3.0"), ("Qt for Python – PySide6", "LGPL-3.0"),
     ("pdf2docx", "GPL-3.0"), ("pyHanko", "MIT"), ("cryptography", "Apache-2.0 / BSD"),
     ("Pillow", "MIT-CMU"), ("openpyxl", "MIT"), ("python-docx", "MIT"),
-    ("pytesseract", "Apache-2.0"), ("Tesseract OCR (cài riêng)", "Apache-2.0"),
+    ("pytesseract", "Apache-2.0"), ("Tesseract OCR (kèm trong bộ cài)", "Apache-2.0"),
 ]
 
 AUTHOR_TEXT = (

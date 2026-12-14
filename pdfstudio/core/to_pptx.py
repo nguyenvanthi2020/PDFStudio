@@ -43,8 +43,10 @@ def slide_size_for(page_w: float, page_h: float, mode: str = "page") -> tuple[in
 
 
 def clean_font_name(name: str) -> str:
-    """'ABCDEF+Arial-BoldMT' → 'Arial'."""
+    """'ABCDEF+Arial-BoldMT' → 'Arial'; phông ẩn của OCR (GlyphLessFont) → 'Arial'."""
     name = re.sub(r"^[A-Z]{6}\+", "", name or "")
+    if name.lower().startswith("glyphless") or name.lower() in ("unknown", ""):
+        return "Arial"
     name = re.split(r"[-,]", name)[0]
     name = re.sub(r"(PSMT|MT|PS)$", "", name)
     spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).strip()
@@ -73,8 +75,12 @@ def _horizontal_lines(page: fitz.Page) -> list[dict]:
     return out
 
 
-def _background_without_text(doc: fitz.Document, pno: int, lines: list[dict], dpi: int) -> bytes:
-    """Ảnh PNG của trang sau khi xoá các dòng chữ sẽ được đặt lại thành hộp chữ."""
+def _background_without_text(doc: fitz.Document, pno: int, lines: list[dict], dpi: int,
+                             cover: bool = False) -> bytes:
+    """Ảnh PNG của trang sau khi xoá các dòng chữ sẽ được đặt lại thành hộp chữ.
+
+    cover=True (trang scan đã OCR): chữ nằm trong ảnh scan, không xoá được như chữ thật,
+    nên phủ trắng vùng của từng dòng để hộp chữ không chồng lên chữ trong ảnh."""
     tmp = fitz.open()
     tmp.insert_pdf(doc, from_page=pno, to_page=pno)
     page = tmp[0]
@@ -86,6 +92,10 @@ def _background_without_text(doc: fitz.Document, pno: int, lines: list[dict], dp
                               text=fitz.PDF_REDACT_TEXT_REMOVE)
     except (TypeError, AttributeError):     # PyMuPDF cũ chưa có tham số text/graphics
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+    if cover:
+        for ln in lines:
+            r = fitz.Rect(ln["bbox"]) + (-1, -1, 1, 1)
+            page.draw_rect(r, color=None, fill=(1, 1, 1), overlay=True)
     data = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
     tmp.close()
     return data
@@ -93,7 +103,7 @@ def _background_without_text(doc: fitz.Document, pno: int, lines: list[dict], dp
 
 # ------------------------------------------------------------------ chuyển đổi
 def to_pptx(src: str, dst: str, pages: list[int] | None = None, mode: str = "image",
-            dpi: int = 150, slide: str = "page", notes: bool = True,
+            dpi: int = 150, slide: str = "page", notes: bool = True, cover_text: bool = False,
             progress: Progress | None = None, cancelled: Cancelled | None = None) -> dict:
     try:
         from pptx import Presentation
@@ -126,7 +136,7 @@ def to_pptx(src: str, dst: str, pages: list[int] | None = None, mode: str = "ima
             s = prs.slides.add_slide(blank)
             lines = _horizontal_lines(page) if mode == "editable" else []
             if lines:
-                png = _background_without_text(doc, pno, lines, dpi)
+                png = _background_without_text(doc, pno, lines, dpi, cover_text)
             else:
                 png = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
             s.shapes.add_picture(io.BytesIO(png), Emu(int(ox)), Emu(int(oy)),

@@ -1,19 +1,21 @@
 """OCR: biến PDF scan thành PDF có lớp chữ tìm kiếm/sao chép được (tiếng Việt).
 
-Dùng Tesseract qua pytesseract. Cần cài Tesseract và gói ngôn ngữ 'vie'
-(xem README). Mỗi trang được render thành ảnh, Tesseract tạo một trang PDF
+Dùng Tesseract qua pytesseract. Bộ cài PDF Studio đã kèm sẵn Tesseract và gói 'vie';
+khi chạy từ mã nguồn cần cài Tesseract riêng (xem README). Mỗi trang được render thành ảnh, Tesseract tạo một trang PDF
 (ảnh + lớp chữ ẩn), rồi trang đó được đặt lại đúng kích thước trang gốc.
 """
 
 from __future__ import annotations
 
 import io
+import os
+from pathlib import Path
 from typing import Callable
 
 import pymupdf as fitz  # PyMuPDF
 from PIL import Image
 
-from ..config import OCR_DPI, OCR_LANG, tesseract_cmd
+from ..config import OCR_DPI, OCR_LANG, bundled_tesseract, tesseract_cmd
 
 Progress = Callable[[int, int, str], None]
 
@@ -34,6 +36,11 @@ def _tess():
             "(chọn thêm ngôn ngữ Vietnamese) hoặc đặt biến môi trường TESSERACT_CMD."
         )
     pytesseract.pytesseract.tesseract_cmd = cmd
+    bundled = bundled_tesseract()
+    if bundled and Path(cmd) == bundled:
+        # Bản đóng gói: dùng đúng tessdata của nó, không lẫn với TESSDATA_PREFIX của bản cài khác
+        os.environ["TESSDATA_PREFIX"] = str(bundled.parent / "tessdata")
+    return pytesseract
     return pytesseract
 
 

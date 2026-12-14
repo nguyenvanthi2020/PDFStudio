@@ -185,3 +185,29 @@ def test_preview_cache_roundtrip(app, tmp_path, monkeypatch):
     assert back is not None and (back.width(), back.height()) == (40, 30)
     f.write_bytes(b"%PDF-1.4 da sua noi dung")                     # file đổi → ảnh cũ hết hiệu lực
     assert preview_cache.make_key(f, 0, [(1, True)]) != k1
+
+
+def test_side_docks_only_with_document(app, tmp_path):
+    a = _pdf(tmp_path / "a.pdf", 2)
+    w = MainWindow()
+    docks = (w.thumb_dock, w.layers_dock)
+    assert all(d.isHidden() for d in docks)                    # chưa mở tài liệu: ẩn
+    assert not w.thumb_dock.toggleViewAction().isEnabled()
+    w.open_file(a)
+    assert not any(d.isHidden() for d in docks)
+    assert w.thumbs.sizeHint().width() < 260                    # khung Trang gọn
+    w.layers_dock.close()                                       # người dùng bấm × khung Lớp
+    w.close_tab(0)
+    assert all(d.isHidden() for d in docks)
+    w.open_file(a)
+    assert not w.thumb_dock.isHidden() and w.layers_dock.isHidden()   # nhớ lựa chọn tắt
+    w.layers_dock.toggleViewAction().trigger()                  # bật lại từ menu Xem
+    assert not w.layers_dock.isHidden() and w._dock_want[w.layers_dock]
+    w.close()
+
+
+def test_tests_do_not_touch_real_settings(app):
+    assert os.environ.get("PDFSTUDIO_SETTINGS_INI")
+    w = MainWindow()
+    assert w.settings.fileName().endswith(".ini")
+    w.close()

@@ -233,6 +233,13 @@ class OcrDialog(QDialog):
         form.addRow("DPI:", self.dpi)
         form.addRow("Trang:", self.pages)
         form.addRow("", self.skip)
+        from ..core.ocr_export import FORMATS
+        self.fmt = QComboBox()
+        for key, (label, _ext, _f) in FORMATS.items():
+            self.fmt.addItem(label, key)
+        self.fmt.setToolTip("PDF: giữ nguyên hình trang, thêm lớp chữ ẩn để tìm kiếm/sao chép.\n"
+                            "Word/Excel/PowerPoint/TXT: lấy chữ nhận dạng được ra tệp sửa được.")
+        form.addRow("Lưu kết quả dạng:", self.fmt)
         if languages and "vie" not in languages:
             w = QLabel("⚠ Tesseract chưa có gói tiếng Việt (vie.traineddata).")
             w.setStyleSheet("color:#b91c1c")

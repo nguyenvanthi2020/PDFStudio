@@ -73,11 +73,27 @@ def vietnamese_font(bold: bool = False) -> str | None:
     return found
 
 
+def app_dir() -> Path:
+    """Thư mục chứa PDFStudio.exe (bản cài) hoặc gốc mã nguồn (khi chạy main.py)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def bundled_tesseract() -> Path | None:
+    """Tesseract đóng gói sẵn trong thư mục cài đặt (<app>\\tesseract\\tesseract.exe)."""
+    exe = app_dir() / "tesseract" / ("tesseract.exe" if sys.platform.startswith("win") else "tesseract")
+    return exe if exe.is_file() else None
+
+
 def tesseract_cmd() -> str | None:
-    """Tìm tesseract.exe. Ưu tiên biến môi trường TESSERACT_CMD."""
+    """Tìm tesseract: biến môi trường TESSERACT_CMD → bản đóng gói sẵn → bản cài trên máy."""
     env = os.environ.get("TESSERACT_CMD")
     if env and Path(env).is_file():
         return env
+    bundled = bundled_tesseract()
+    if bundled:
+        return str(bundled)
     found = shutil.which("tesseract")
     if found:
         return found

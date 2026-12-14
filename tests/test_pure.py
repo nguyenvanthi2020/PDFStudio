@@ -292,3 +292,45 @@ def test_tiles_and_layer_tree():
          Layer(4, "b1", 1, "radiobox", True, False)]
     assert tree_parents(L) == [None, 0, 0, None, 3]
     assert not L[0].toggleable and L[1].toggleable
+
+
+def test_bundled_tesseract_found_first(tmp_path, monkeypatch):
+    import sys
+
+    from pdfstudio import config
+    exe = tmp_path / "tesseract" / ("tesseract.exe" if sys.platform.startswith("win") else "tesseract")
+    monkeypatch.delenv("TESSERACT_CMD", raising=False)
+    monkeypatch.setattr(config, "app_dir", lambda: tmp_path)
+    assert config.bundled_tesseract() is None
+    exe.parent.mkdir()
+    exe.write_bytes(b"")
+    assert config.bundled_tesseract() == exe
+    assert config.tesseract_cmd() == str(exe)
+    monkeypatch.setenv("TESSERACT_CMD", __file__)          # biến môi trường vẫn được ưu tiên
+    assert config.tesseract_cmd() == __file__
+
+
+def test_bundle_tesseract_script(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "bundle_tesseract", Path(__file__).parents[1] / "tools" / "bundle_tesseract.py")
+    bt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bt)
+    src = tmp_path / "Tesseract-OCR"
+    (src / "tessdata" / "configs").mkdir(parents=True)
+    (src / bt.EXE).write_bytes(b"exe")
+    (src / "libtesseract-5.dll").write_bytes(b"dll")
+    (src / "LICENSE").write_text("Apache")
+    for f in ("vie", "eng", "fra"):
+        (src / "tessdata" / f"{f}.traineddata").write_bytes(b"x" * 10)
+    (src / "tessdata" / "configs" / "pdf").write_text("tessedit_create_pdf 1")
+    (src / "tessdata" / "pdf.ttf").write_bytes(b"ttf")
+    dest = tmp_path / "dist" / "tesseract"
+    assert bt.main([str(dest), "--src", str(src)]) == 0          # osd thiếu: bỏ qua, không lỗi
+    names = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()}
+    assert {bt.EXE, "libtesseract-5.dll", "LICENSE", "tessdata/vie.traineddata",
+            "tessdata/eng.traineddata", "tessdata/configs/pdf", "tessdata/pdf.ttf"} <= names
+    assert "tessdata/fra.traineddata" not in names
+    with pytest.raises(SystemExit, match="jpn"):
+        bt.main([str(dest), "--src", str(src), "--langs", "vie,jpn"])
