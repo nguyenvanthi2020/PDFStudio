@@ -230,3 +230,7 @@ for pdf in Path("bao_cao").glob("*.pdf"):
 | `PDFSTUDIO_UNDO_MB` | Bộ nhớ tối đa cho hoàn tác/làm lại, MB (mặc định 700) |
 | `PDFSTUDIO_NO_UPDATE_CHECK=1` | Không tự kiểm tra cập nhật khi khởi động |
 | `PDFSTUDIO_SOFFICE` | Đường dẫn `soffice.exe` nếu LibreOffice cài ở chỗ lạ |
+
+## Support this project
+
+If this project helps you, [☕ buy me a coffee on Ko-fi](https://ko-fi.com/nguyenvanthi). Your support helps me fix bugs, improve documentation, and build new features. Thank you!
