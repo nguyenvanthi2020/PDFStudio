@@ -16,6 +16,7 @@ pyinstaller --noconfirm --clean --windowed ^
   --collect-all pkcs11 ^
   --collect-data pptx ^
   --hidden-import requests ^
+  --hidden-import cv2 ^
   --hidden-import pythoncom ^
   --hidden-import win32com.client ^
   --exclude-module tkinter ^

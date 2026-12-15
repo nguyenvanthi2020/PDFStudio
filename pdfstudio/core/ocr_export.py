@@ -1,41 +1,45 @@
-"""OCR rồi xuất thẳng ra Word / Excel / PowerPoint / văn bản.
+"""OCR rồi xuất ra Word / Excel / PowerPoint / văn bản, GIỮ CẤU TRÚC tài liệu gốc.
 
-Bước 1: OCR thành PDF tạm có lớp chữ (core/ocr.py).
-Bước 2: chuyển PDF tạm sang định dạng đích:
-  • docx – văn bản sửa được: mỗi khối chữ Tesseract nhận ra thành một đoạn văn,
-           dòng chữ lớn hơn hẳn thành tiêu đề, mỗi trang PDF sang trang Word mới.
-  • xlsx – mỗi dòng chữ một hàng, cột tách theo khoảng trống lớn (convert.to_excel).
-  • pptx – nền là ảnh trang đã phủ trắng vùng chữ, chữ thành hộp chữ sửa được (to_pptx).
-  • txt  – toàn bộ chữ theo thứ tự đọc.
+Mỗi trang được vẽ thành ảnh rồi phân tích bố cục (core/ocr_layout.py): xoay đúng chiều, chỉnh
+nghiêng, nhận bảng kẻ ô (có ô gộp), hình, dấu và chữ ký, đoạn văn với cỡ chữ, chữ đậm, căn lề.
+Sau đó dựng tệp đích (core/ocr_build.py):
+  • docx        – Word, văn bản sửa được (đoạn văn, bảng, hình theo dòng chảy)
+  • docx_layout – Word, giữ bố cục trang (mỗi phần tử đúng vị trí như bản scan)
+  • xlsx        – mỗi bảng một sheet (giữ ô gộp, số kiểu 1.234.567 thành số); chữ ngoài bảng ở sheet "Văn bản"
+  • pptx        – mỗi trang một trang chiếu: chữ, bảng sửa được trên nền ảnh scan
+  • txt         – chữ theo thứ tự đọc, bảng thành các cột cách nhau bằng tab
+PDF có lớp chữ vẫn dùng core/ocr.py (giữ nguyên trang gốc, thêm lớp chữ ẩn).
+
+Bộ máy nhận dạng: "tesseract" (có sẵn) hoặc "ai" – PaddleOCR + VietOCR trong gói OCR-AI cài riêng
+(core/ai_pack.py), đọc tốt hơn với bản scan mờ, chữ nhỏ, bảng không kẻ ô.
 """
 
 from __future__ import annotations
 
-import os
 import re
-import statistics
-import tempfile
 from typing import Callable
 
-import pymupdf as fitz  # PyMuPDF
-
 from ..config import OCR_DPI, OCR_LANG
-from . import convert, ocr
 
 Progress = Callable[[int, int, str], None]
 Cancelled = Callable[[], bool]
 
 FORMATS = {
     "pdf": ("PDF có lớp chữ (tìm kiếm, sao chép được)", ".pdf", "PDF (*.pdf)"),
-    "docx": ("Word (.docx) – văn bản sửa được", ".docx", "Word (*.docx)"),
-    "xlsx": ("Excel (.xlsx) – mỗi dòng một hàng, tách cột", ".xlsx", "Excel (*.xlsx)"),
-    "pptx": ("PowerPoint (.pptx) – mỗi trang một trang chiếu", ".pptx", "PowerPoint (*.pptx)"),
+    "docx": ("Word – văn bản sửa được (giữ bảng, hình, định dạng)", ".docx", "Word (*.docx)"),
+    "docx_layout": ("Word – giữ bố cục trang như bản scan", ".docx", "Word (*.docx)"),
+    "xlsx": ("Excel – mỗi bảng một sheet (giữ ô gộp)", ".xlsx", "Excel (*.xlsx)"),
+    "pptx": ("PowerPoint – mỗi trang một trang chiếu", ".pptx", "PowerPoint (*.pptx)"),
     "txt": ("Văn bản (.txt)", ".txt", "Text (*.txt)"),
 }
-OCR_SHARE = 90          # phần trăm thanh tiến trình dành cho bước OCR
+ENGINES = {
+    "tesseract": "Tesseract (có sẵn, nhanh)",
+    "ai": "OCR-AI – PaddleOCR + VietOCR (chính xác hơn, cần cài gói)",
+}
+OCR_SHARE = 92          # phần trăm thanh tiến trình dành cho bước nhận dạng
+PPTX_BG_MAX = 2000      # ảnh nền trang chiếu: cạnh dài tối đa (px) để tệp không quá nặng
 
 
-# ------------------------------------------------------------------ đoạn văn từ trang
 def join_lines(lines: list[str]) -> str:
     """Nối các dòng của một khối thành một đoạn, cách nhau dấu cách.
 
@@ -48,83 +52,85 @@ def join_lines(lines: list[str]) -> str:
         if not out:
             out = ln
         elif re.search(r"[A-Za-z]{2,}-$", out) and ln[:1].islower() and ln.isascii():
-            out = out[:-1] + ln                       # từ tiếng Anh bị ngắt dòng
+            out = out[:-1] + ln
         else:
             out += " " + ln
     return re.sub(r"\s{2,}", " ", out)
 
 
-def page_paragraphs(page: fitz.Page) -> list[tuple[str, float]]:
-    """[(đoạn văn, cỡ chữ trung bình)] theo thứ tự đọc."""
-    paras = []
-    d = page.get_text("dict", sort=True)
-    for block in d.get("blocks", []):
-        if block.get("type") != 0:
-            continue
-        lines, sizes = [], []
-        for line in block.get("lines", []):
-            spans = line.get("spans", [])
-            text = "".join(s.get("text", "") for s in spans)
-            if text.strip():
-                lines.append(text)
-                sizes += [s.get("size", 0) for s in spans if s.get("text", "").strip()]
-        para = join_lines(lines)
-        if para:
-            paras.append((para.replace(" ", " "), statistics.median(sizes) if sizes else 0))
-    return paras
+def analyze_pages(src_path: str, pages: list[int] | None, lang: str, dpi: int,
+                  keep_image: bool = False, progress: Progress | None = None,
+                  cancelled: Cancelled | None = None, engine=None) -> list:
+    """Vẽ và phân tích bố cục từng trang (chạy ở luồng nền, tự mở tài liệu riêng)."""
+    import pymupdf as fitz
+    from PIL import Image
 
-
-def to_docx_text(src: str, dst: str, pages: list[int] | None = None,
-                 progress: Progress | None = None, cancelled: Cancelled | None = None) -> dict:
-    from docx import Document
-    from docx.enum.text import WD_BREAK
-    from docx.oxml.ns import qn
-    from docx.shared import Pt
-
-    doc = Document()
-    normal = doc.styles["Normal"]
-    normal.font.name = "Times New Roman"
-    normal.font.size = Pt(13)
-    rpr = normal.element.get_or_add_rPr()
-    rpr.get_or_add_rFonts().set(qn("w:eastAsia"), "Times New Roman")
-    normal.paragraph_format.space_after = Pt(6)
-    count = 0
-    with fitz.open(src) as pdf:
-        idx = pages if pages is not None else list(range(pdf.page_count))
+    from .ocr import check_language
+    from .ocr_layout import analyze_image, primary_lang
+    if engine is None:
+        check_language(primary_lang(lang))
+    with open(src_path, "rb") as fh:
+        doc = fitz.open(stream=fh.read(), filetype="pdf")
+    try:
+        idx = pages if pages is not None else list(range(doc.page_count))
+        out = []
         for n, pno in enumerate(idx):
             if cancelled and cancelled():
                 raise InterruptedError("Đã huỷ")
             if progress:
-                progress(n, len(idx), f"Ghi Word: trang {pno + 1}")
-            paras = page_paragraphs(pdf[pno])
-            body = statistics.median([s for _, s in paras if s] or [0])
-            first = True
-            for text, size in paras:
-                p = doc.add_paragraph()
-                if first and n > 0:                       # sang trang mới theo trang PDF
-                    p.paragraph_format.page_break_before = True
-                first = False
-                run = p.add_run(text)
-                if body and size >= body * 1.35 and len(text) < 200:
-                    run.bold = True
-                    run.font.size = Pt(min(20, round(13 * size / body)))
-                count += 1
-            if not paras and n > 0:
-                doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
-    doc.save(dst)
-    return {"paragraphs": count}
+                progress(n, len(idx), f"Trang {pno + 1} ({n + 1}/{len(idx)})")
+            pix = doc[pno].get_pixmap(dpi=dpi, alpha=False, annots=False)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            lay = analyze_image(img, dpi, lang, engine=engine)
+            if keep_image and lay.image is not None:
+                bg = lay.image
+                if max(bg.size) > PPTX_BG_MAX:
+                    bg = bg.copy()
+                    bg.thumbnail((PPTX_BG_MAX, PPTX_BG_MAX))
+                lay.image = bg            # ảnh nhỏ hơn; toạ độ bố cục vẫn theo ảnh gốc
+            else:
+                lay.image = None          # không giữ ảnh cả trang trong bộ nhớ
+            out.append(lay)
+        return out
+    finally:
+        doc.close()
 
 
-# ------------------------------------------------------------------ OCR + xuất
 def ocr_export(src_path: str, dst_path: str, fmt: str = "pdf", lang: str = OCR_LANG,
                dpi: int = OCR_DPI, skip_text_pages: bool = True,
                pages: list[int] | None = None,
-               progress: Progress | None = None, cancelled: Cancelled | None = None) -> dict:
+               progress: Progress | None = None, cancelled: Cancelled | None = None,
+               engine: str = "tesseract", device: str = "auto") -> dict:
     if fmt not in FORMATS:
         raise ValueError(f"Định dạng không hỗ trợ: {fmt}")
+    if engine not in ENGINES:
+        raise ValueError(f"Bộ máy nhận dạng không hỗ trợ: {engine}")
+    if engine == "ai":
+        from . import ai_pack
+        if progress:
+            progress(0, 100, "Đang khởi động bộ máy OCR-AI (lần đầu có thể mất 1–2 phút)…")
+        client = ai_pack.AiClient.start(device, cancelled=cancelled)
+        try:
+            stats = _run(src_path, dst_path, fmt, lang, dpi, skip_text_pages, pages,
+                         progress, cancelled, client)
+        finally:
+            client.close()
+        stats["engine"] = "ai"
+        stats["device"] = client.device
+        return stats
+    stats = _run(src_path, dst_path, fmt, lang, dpi, skip_text_pages, pages,
+                 progress, cancelled, None)
+    stats["engine"] = "tesseract"
+    return stats
+
+
+def _run(src_path, dst_path, fmt, lang, dpi, skip_text_pages, pages, progress, cancelled,
+         client) -> dict:
+    from . import ocr
     if fmt == "pdf":
         return ocr.ocr_document(src_path, dst_path, lang, dpi, skip_text_pages, pages,
-                                progress, cancelled)
+                                progress, cancelled, engine=client)
+    from . import ocr_build
 
     def p_ocr(i: int, n: int, msg: str) -> None:
         if progress:
@@ -134,28 +140,22 @@ def ocr_export(src_path: str, dst_path: str, fmt: str = "pdf", lang: str = OCR_L
         if progress:
             progress(OCR_SHARE + int((100 - OCR_SHARE) * i / max(n, 1)), 100, msg)
 
-    fd, tmp = tempfile.mkstemp(suffix="_ocr.pdf")
-    os.close(fd)
-    try:
-        stats = ocr.ocr_document(src_path, tmp, lang, dpi, skip_text_pages, pages, p_ocr, cancelled)
-        if cancelled and cancelled():
-            raise InterruptedError("Đã huỷ")
-        if fmt == "docx":
-            stats.update(to_docx_text(tmp, dst_path, pages, p_out, cancelled))
-        elif fmt == "xlsx":
-            r = convert.to_excel(tmp, dst_path, pages, mode="auto", progress=p_out,
-                                 cancelled=cancelled)
-            if isinstance(r, dict):
-                stats.update(r)
-        elif fmt == "pptx":
-            from .to_pptx import to_pptx
-            stats.update(to_pptx(tmp, dst_path, pages, mode="editable", cover_text=True,
-                                 progress=p_out, cancelled=cancelled))
-        else:
-            convert.to_text(tmp, dst_path, pages, progress=p_out)
-    finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+    layouts = analyze_pages(src_path, pages, lang, dpi, keep_image=fmt == "pptx",
+                            progress=p_ocr, cancelled=cancelled, engine=client)
+    if cancelled and cancelled():
+        raise InterruptedError("Đã huỷ")
+    stats = {"ocr": len(layouts), "skipped": 0,
+             "blank": sum(1 for lay in layouts if lay.blank),
+             "tables": sum(len(lay.tables) for lay in layouts),
+             "figures": sum(len(lay.figures) for lay in layouts),
+             "rotated": sum(1 for lay in layouts if lay.rotation)}
+    if fmt in ("docx", "docx_layout"):
+        ocr_build.build_docx(layouts, dst_path, "layout" if fmt == "docx_layout" else "flow",
+                             progress=p_out)
+    elif fmt == "xlsx":
+        ocr_build.build_xlsx(layouts, dst_path, progress=p_out)
+    elif fmt == "pptx":
+        ocr_build.build_pptx(layouts, dst_path, progress=p_out)
+    else:
+        ocr_build.build_txt(layouts, dst_path)
     return stats

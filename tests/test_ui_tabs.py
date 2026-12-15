@@ -293,3 +293,21 @@ def test_update_release_roundtrip(app, tmp_path):
     f = ur.write_release(rel, tmp_path / "u")
     assert ur.read_release(f) == rel
     assert ur.wait_pid(0) is True
+
+
+def test_ocr_ai_dialogs(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("PDFSTUDIO_AI_DIR", str(tmp_path / "ai"))
+    from pdfstudio.ui.ai_pack_dialog import AiPackDialog, device_setting
+    from pdfstudio.ui.dialogs import OcrDialog
+    w = MainWindow()
+    assert w.a_ai_pack.isEnabled() and w.a_ai_pack.text() == "Gói OCR-AI…"
+    d = OcrDialog(["vie", "eng"], 3, w, engine="ai", ai_installed=False)
+    assert d.engine.currentData() == "ai" and "chưa cài" in d.engine.currentText()
+    assert not d.lang.isEnabled()
+    d.engine.setCurrentIndex(0)
+    assert d.engine.currentData() == "tesseract" and d.lang.isEnabled()
+    p = AiPackDialog(w.settings, w)
+    assert "Chưa cài" in p.status.text()
+    assert not p.b_remove.isEnabled() and not p.b_test.isEnabled()
+    assert device_setting(w.settings) in ("auto", "cpu", "cuda")
+    w.close()

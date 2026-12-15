@@ -275,6 +275,8 @@ class MainWindow(QMainWindow):
         # Công cụ
         self.a_ocr = A("Nhận dạng chữ (OCR)…", self.run_ocr, ico="ocr")
         self.a_compare = A("So sánh hai PDF…", self.compare, ico="compare")
+        self.a_ai_pack = A("Gói OCR-AI…", self.ai_pack_manager, ico="ocr",
+                           tip="Tải, cài, gỡ bộ máy nhận dạng AI (PaddleOCR + VietOCR)")
         # Chuyển đổi
         self.a_word = A("Sang Word (.docx)…", lambda: self.export("word"), "Ctrl+Shift+W", ico="word")
         self.a_excel = A("Sang Excel (.xlsx)…", lambda: self.export("excel"), "Ctrl+Shift+E", ico="excel")
@@ -429,6 +431,7 @@ class MainWindow(QMainWindow):
             m.addAction(a)
         m = mb.addMenu("Côn&g cụ")
         m.addAction(self.a_ocr)
+        m.addAction(self.a_ai_pack)
         m.addAction(self.a_compare)
         m = mb.addMenu("Trợ &giúp")
         m.addAction(self.a_help)
@@ -1845,9 +1848,21 @@ class MainWindow(QMainWindow):
 
     # ================================================================== OCR
     def run_ocr(self) -> None:
-        dlg = OcrDialog(ocr.available_languages(), self.pdf.page_count, self)
+        from ..core import ai_pack
+        from .ai_pack_dialog import AiPackDialog, device_setting
+        engine = str(self.settings.value("ocr/engine", "tesseract"))
+        dlg = OcrDialog(ocr.available_languages(), self.pdf.page_count, self,
+                        engine=engine, ai_installed=ai_pack.installed() is not None)
         if not dlg.exec():
             return
+        engine = dlg.engine.currentData()
+        self.settings.setValue("ocr/engine", engine)
+        if engine == "ai" and ai_pack.installed() is None:
+            AiPackDialog(self.settings, self,
+                         intro="Bộ máy OCR-AI chưa được cài. Hãy tải gói OCR-AI rồi chạy OCR lại."
+                         ).exec()
+            if ai_pack.installed() is None:
+                return
         try:
             pages = self._pages_from(dlg.pages.text())
         except ValueError as e:
@@ -1862,10 +1877,20 @@ class MainWindow(QMainWindow):
 
         def done(stats) -> None:
             _cleanup(src, is_tmp)
+            info = f"Đã nhận dạng {stats['ocr']} trang"
+            if stats.get("engine") == "ai":
+                info += f" bằng OCR-AI ({str(stats.get('device', 'cpu')).upper()})"
+            if stats.get("skipped"):
+                info += f", giữ nguyên {stats['skipped']} trang đã có chữ"
+            extra = [f"{stats[k]} {name}" for k, name in
+                     (("tables", "bảng"), ("figures", "hình/dấu/chữ ký"),
+                      ("rotated", "trang được tự xoay"), ("blank", "trang trắng bỏ qua"))
+                     if stats.get(k)]
+            if extra:
+                info += " · " + ", ".join(extra)
             if QMessageBox.question(
                     self, "OCR xong",
-                    f"Đã OCR {stats['ocr']} trang, giữ nguyên {stats['skipped']} trang.\n"
-                    f"Kết quả: {out}\n\nMở file kết quả?") == QMessageBox.Yes:
+                    f"{info}.\nKết quả: {out}\n\nMở file kết quả?") == QMessageBox.Yes:
                 if fmt == "pdf":
                     self.open_file(out)
                 else:
@@ -1877,7 +1902,12 @@ class MainWindow(QMainWindow):
 
         run_task(self, "Đang nhận dạng chữ…", ocr_export.ocr_export, done, fail,
                  src_path=src, dst_path=out, fmt=fmt, lang=dlg.lang.currentText().strip(),
-                 dpi=dlg.dpi.value(), skip_text_pages=dlg.skip.isChecked(), pages=pages)
+                 dpi=dlg.dpi.value(), skip_text_pages=dlg.skip.isChecked(), pages=pages,
+                 engine=engine, device=device_setting(self.settings))
+
+    def ai_pack_manager(self) -> None:
+        from .ai_pack_dialog import AiPackDialog
+        AiPackDialog(self.settings, self).exec()
 
     # ============================================================= so sánh
     def compare(self) -> None:

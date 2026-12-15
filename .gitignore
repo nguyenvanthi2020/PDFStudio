@@ -10,6 +10,8 @@ __pycache__/
 build/
 dist/
 dist_installer/
+ai_pack/build_ai/
+ai_pack/dist_ai/
 *.spec
 
 # Hệ điều hành / trình soạn thảo

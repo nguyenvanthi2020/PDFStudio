@@ -1,0 +1,21 @@
+# Gói OCR-AI bản GPU: VietOCR chạy trên card NVIDIA (PyTorch CUDA 12.6, cần driver NVIDIA ≥ 560).
+# PaddleOCR (dò dòng chữ, bố cục) vẫn chạy CPU: nhanh, và tránh xung đột thư viện CUDA.
+# PyTorch bản CUDA KHÔNG ghi ở đây: build_ai_pack.py cài riêng từ kho download.pytorch.org (chỉ
+# kho đó, nếu không pip sẽ lấy bản CPU mới hơn trên PyPI).
+paddlepaddle==3.0.0
+paddleocr==3.1.1
+# paddleocr 3.1 khai báo paddlex>=3.1 không chặn trên; paddlex 3.2+ đổi API (PaddlePredictorOption)
+paddlex[ie,multimodal,ocr,trans]>=3.1.0,<3.2
+# paddlex 3.1 nạp langchain lúc import (langchain.docstore, langchain.text_splitter) – các mô-đun
+# này bị bỏ ở langchain 1.x → ghim dòng 0.3
+langchain>=0.2,<0.4
+langchain-community>=0.2,<0.4
+langchain-core>=0.2,<0.4
+langchain-openai>=0.1,<0.4
+langchain-text-splitters<0.4
+numpy<2.1
+Pillow>=10.1
+einops
+pyyaml
+requests
+gdown

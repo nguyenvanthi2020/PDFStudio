@@ -17,7 +17,8 @@
 | In | Máy in ảo **PDF Studio Printer**: in từ Word, Excel, trình duyệt, AutoCAD… ra PDF mở ngay trong PDF Studio (*Tệp ▸ Máy in PDF Studio Printer…* hoặc tuỳ chọn trong bộ cài). Hộp thoại In riêng có xem trước trực tiếp: chọn máy in, trang (vd 1-3, 5), số bản, sắp bộ, khổ giấy, hướng, vừa khổ/kích thước thật, màu/đen trắng, in hai mặt; vẫn mở được hộp thoại in của Windows |
 | Bảo mật | Mật khẩu mở file và giới hạn quyền (AES-256), mức bảo vệ nhanh: chống in / chống sao chép / chống chỉnh sửa / chỉ xem, dấu bản quyền (watermark), chuyển trang thành ảnh, gỡ bảo mật bằng mật khẩu chủ, che thông tin vĩnh viễn (vùng chọn, cụm từ, mẫu email/điện thoại/CCCD), xoá thông tin ẩn, xem trạng thái bảo mật |
 | Sửa chữ có sẵn | Bấm vào chữ để sửa; tìm và thay thế trên toàn tài liệu |
-| OCR | Biến PDF scan thành PDF có lớp chữ, hoặc xuất thẳng ra Word, Excel, PowerPoint, TXT (Tesseract `vie+eng` kèm sẵn), có thể bỏ qua trang đã có chữ |
+| OCR | Tesseract tiếng Việt kèm sẵn. **PDF có lớp chữ**: giữ nguyên trang gốc, chỉ thêm lớp chữ ẩn; trang scan nằm ngang/ngược tự nhận hướng. **Word / Excel / PowerPoint / TXT giữ cấu trúc**: tự xoay, chỉnh nghiêng, nhận bảng kẻ ô (cả ô gộp), hình, con dấu và chữ ký màu, đoạn văn với cỡ chữ, chữ đậm, căn lề, thụt dòng; Word có hai kiểu *văn bản sửa được* và *giữ bố cục trang*; Excel mỗi bảng một sheet, số 1.234.567 thành số |
+| OCR-AI | Bộ máy nhận dạng **PaddleOCR + VietOCR** (tuỳ chọn, cạnh Tesseract): đọc tiếng Việt đúng dấu hơn với bản scan mờ, nghiêng, chữ nhỏ; nhận bố cục trang (bảng không kẻ ô, hình, con dấu). Gói AI **tải và cài riêng** khi cần (*Công cụ ▸ Gói OCR-AI…*): bản CPU, hoặc bản GPU cho card NVIDIA nhanh hơn nhiều lần |
 | So sánh | So hai bản theo dòng rồi theo từ, hiển thị song song có cuộn đồng bộ, tô đỏ/xanh chỗ khác, xuất báo cáo HTML và PDF đã tô màu |
 | Tạo PDF | Từ Word, Excel, PowerPoint (qua Microsoft Office hoặc LibreOffice nếu có; .docx/.xlsx/.csv còn có cách đơn giản có sẵn), ảnh (JPG/PNG/TIFF nhiều trang/WebP…, tự xoay theo EXIF, chọn khổ giấy/lề) và .txt; gộp thành một PDF có dấu trang hoặc mỗi tệp một PDF; kéo thả tệp vào cửa sổ |
 | Chuyển đổi | Từ PDF sang PowerPoint (.pptx: sửa được chữ hoặc giữ nguyên hình thức), Word (.docx, giữ bố cục qua pdf2docx), Excel (.xlsx: nhận bảng tự động, tự đổi số kiểu VN `1.234,5`), ảnh PNG/JPG, văn bản .txt |
@@ -47,11 +48,15 @@ Người dùng bộ cài **không cần cài gì thêm**: bộ cài đã kèm Te
 2. Khi cài, ở mục *Additional language data*, tích **Vietnamese**.
 3. Giữ đường dẫn mặc định `C:\Program Files\Tesseract-OCR\`, ứng dụng sẽ tự tìm thấy. Nếu cài chỗ khác, đặt biến môi trường `TESSERACT_CMD` trỏ tới `tesseract.exe`.
 
+### Gói OCR-AI (tuỳ chọn)
+
+Không nằm trong bộ cài. Người dùng mở *Công cụ ▸ Gói OCR-AI…* để tải gói CPU (~650 MB) hoặc GPU NVIDIA (~3 GB), hoặc *Cài từ tệp…* khi máy không có mạng; gói được cài vào `%LOCALAPPDATA%\PDFStudio\ai`. Sau đó chọn *Bộ máy nhận dạng: OCR-AI* trong hộp thoại OCR. Cách đóng gói và phát hành gói (GitHub Release riêng, tag `ai-v1.0.0`, đánh dấu *Pre-release*): xem [`ai_pack/README.md`](ai_pack/README.md).
+
 ### Bộ cài đặt (khuyên dùng để phân phối)
 
 1. Cài [Inno Setup 6](https://jrsoftware.org/isdl.php).
 2. Trong PowerShell (venv đã kích hoạt): `.\build_installer.bat`
-3. Kết quả: `dist_installer\PDFStudio_Setup_1.2.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
+3. Kết quả: `dist_installer\PDFStudio_Setup_1.4.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
 
 Sau khi cài: *Tệp ▸ Đặt làm ứng dụng mặc định cho PDF…* (hoặc tuỳ chọn cuối bộ cài) mở trang Settings của Windows để chọn PDF Studio làm mặc định. Windows không cho phần mềm tự đặt mình làm mặc định – bước chọn cuối do người dùng bấm.
 
@@ -132,7 +137,7 @@ File hướng dẫn được đóng gói trong `pdfstudio/assets/huong_dan_su_du
 
 PDF Studio là phần mềm miễn phí, mã nguồn mở theo giấy phép **GNU AGPL-3.0** (xem file `LICENSE`): ai cũng được dùng, sao chép, sửa đổi và phân phối lại, với điều kiện bản phân phối lại cũng công khai mã nguồn theo cùng giấy phép.
 
-Thư viện bên thứ ba chính: PyMuPDF (AGPL-3.0), pdf2docx (GPL-3.0), PySide6/Qt (LGPL-3.0), pyHanko (MIT), openpyxl (MIT), Pillow (MIT-CMU), Tesseract OCR (Apache-2.0, kèm trong bộ cài).
+Thư viện bên thứ ba chính: PyMuPDF (AGPL-3.0), pdf2docx (GPL-3.0), PySide6/Qt (LGPL-3.0), pyHanko (MIT), openpyxl (MIT), Pillow (MIT-CMU), Tesseract OCR (Apache-2.0, kèm trong bộ cài), OpenCV (Apache-2.0). Gói OCR-AI cài riêng: PaddleOCR/PaddlePaddle (Apache-2.0), VietOCR (Apache-2.0), PyTorch (BSD).
 
 ## Tác giả
 
@@ -164,7 +169,11 @@ PDFStudio/
 │  │  ├─ document.py          # PdfDocument: mở/lưu, hoàn tác, thao tác trang, gộp/tách
 │  │  ├─ annotations.py       # tô sáng, ghi chú, khung, vẽ tay, chèn chữ
 │  │  ├─ text_edit.py         # sửa chữ có sẵn, tìm và thay
-│  │  ├─ ocr.py               # OCR với Tesseract
+│  │  ├─ ocr.py               # OCR → PDF có lớp chữ (Tesseract hoặc OCR-AI)
+│  │  ├─ ocr_layout.py        # phân tích bố cục trang: xoay, nghiêng, bảng, hình, đoạn, cỡ chữ
+│  │  ├─ ocr_build.py         # dựng Word / Excel / PowerPoint / TXT từ bố cục
+│  │  ├─ ocr_export.py        # luồng OCR → các định dạng, chọn bộ máy nhận dạng
+│  │  ├─ ai_pack.py           # gói OCR-AI: tìm, tải, cài, gỡ, chạy máy chủ AI
 │  │  ├─ convert.py           # sang Word / Excel / ảnh / txt
 │  │  ├─ to_pdf.py            # tạo PDF từ Word/Excel/PowerPoint/ảnh/txt
 │  │  ├─ layers.py            # lớp nội dung (OCG)
@@ -230,3 +239,4 @@ for pdf in Path("bao_cao").glob("*.pdf"):
 | `PDFSTUDIO_UNDO_MB` | Bộ nhớ tối đa cho hoàn tác/làm lại, MB (mặc định 700) |
 | `PDFSTUDIO_NO_UPDATE_CHECK=1` | Không tự kiểm tra cập nhật khi khởi động |
 | `PDFSTUDIO_SOFFICE` | Đường dẫn `soffice.exe` nếu LibreOffice cài ở chỗ lạ |
+| `PDFSTUDIO_AI_DIR` | Thư mục cài gói OCR-AI (mặc định `%LOCALAPPDATA%\PDFStudio\ai`) |

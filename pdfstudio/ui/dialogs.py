@@ -209,10 +209,22 @@ class MergeDialog(QDialog):
 
 # -------------------------------------------------------------------- OCR
 class OcrDialog(QDialog):
-    def __init__(self, languages: list[str], page_count: int, parent=None) -> None:
+    def __init__(self, languages: list[str], page_count: int, parent=None,
+                 engine: str = "tesseract", ai_installed: bool = False) -> None:
         super().__init__(parent)
         self.setWindowTitle("Nhận dạng chữ (OCR)")
         form = QFormLayout(self)
+        from ..core.ocr_export import ENGINES
+        self.engine = QComboBox()
+        for key, label in ENGINES.items():
+            if key == "ai" and not ai_installed:
+                label += " – chưa cài"
+            self.engine.addItem(label, key)
+        self.engine.setCurrentIndex(max(0, list(ENGINES).index(engine) if engine in ENGINES else 0))
+        self.engine.setToolTip("Tesseract: có sẵn, nhanh.\nOCR-AI (PaddleOCR + VietOCR): đọc chính xác "
+                               "hơn bản scan mờ, chữ nhỏ, bảng không kẻ ô; cần tải gói OCR-AI "
+                               "(Công cụ ▸ Gói OCR-AI…).")
+        form.addRow("Bộ máy nhận dạng:", self.engine)
         self.lang = QComboBox()
         self.lang.setEditable(True)
         prefs = ["vie+eng", "vie", "eng"]
@@ -237,9 +249,36 @@ class OcrDialog(QDialog):
         self.fmt = QComboBox()
         for key, (label, _ext, _f) in FORMATS.items():
             self.fmt.addItem(label, key)
-        self.fmt.setToolTip("PDF: giữ nguyên hình trang, thêm lớp chữ ẩn để tìm kiếm/sao chép.\n"
-                            "Word/Excel/PowerPoint/TXT: lấy chữ nhận dạng được ra tệp sửa được.")
+        self.fmt.setToolTip("PDF: giữ nguyên trang gốc, thêm lớp chữ ẩn để tìm kiếm/sao chép.\n"
+                            "Word/Excel/PowerPoint/TXT: dựng lại tài liệu sửa được, giữ bảng (cả ô "
+                            "gộp), hình, dấu, chữ ký, cỡ chữ, chữ đậm, căn lề.")
         form.addRow("Lưu kết quả dạng:", self.fmt)
+        self.fmt_hint = QLabel()
+        self.fmt_hint.setWordWrap(True)
+        self.fmt_hint.setStyleSheet("color:#64748b")
+        form.addRow("", self.fmt_hint)
+        hints = {
+            "pdf": "Trang gốc giữ nguyên; trang scan nằm ngang/ngược được tự xoay khi nhận dạng.",
+            "docx": "Đoạn văn, bảng, hình nối tiếp nhau – dễ sửa, gõ thêm. Trang ngang giữ khổ ngang.",
+            "docx_layout": "Mỗi đoạn, bảng, hình đúng vị trí như bản scan – giống bản gốc nhất, "
+                           "sửa khó hơn.",
+            "xlsx": "Mỗi bảng một sheet, giữ ô gộp, số 1.234.567 thành số; chữ ngoài bảng ở sheet "
+                    "“Văn bản”.",
+            "pptx": "Mỗi trang một trang chiếu: chữ và bảng sửa được trên nền ảnh scan.",
+            "txt": "Chữ theo thứ tự đọc; bảng thành các cột cách nhau bằng tab.",
+        }
+
+        def on_fmt(_i: int = 0) -> None:
+            key = self.fmt.currentData()
+            self.fmt_hint.setText(hints.get(key, ""))
+            self.skip.setEnabled(key == "pdf")       # Word/Excel…: nhận dạng mọi trang đã chọn
+        self.fmt.currentIndexChanged.connect(on_fmt)
+        on_fmt()
+        def on_engine(_i: int = 0) -> None:
+            ai = self.engine.currentData() == "ai"
+            self.lang.setEnabled(not ai)          # OCR-AI: mô hình VietOCR (tiếng Việt + Latinh)
+        self.engine.currentIndexChanged.connect(on_engine)
+        on_engine()
         if languages and "vie" not in languages:
             w = QLabel("⚠ Tesseract chưa có gói tiếng Việt (vie.traineddata).")
             w.setStyleSheet("color:#b91c1c")

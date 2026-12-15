@@ -1,6 +1,6 @@
 """PDF Studio – đọc, chỉnh sửa, ký, bảo mật, OCR, so sánh và chuyển đổi PDF sang Word/Excel."""
 
-__version__ = "1.2.0"
+__version__ = "1.4.0"
 APP_NAME = "PDF Studio"
 
 AUTHOR_NAME = "Nguyễn Văn Thị"
@@ -15,6 +15,9 @@ THIRD_PARTY = [
     ("pdf2docx", "GPL-3.0"), ("pyHanko", "MIT"), ("cryptography", "Apache-2.0 / BSD"),
     ("Pillow", "MIT-CMU"), ("openpyxl", "MIT"), ("python-docx", "MIT"),
     ("pytesseract", "Apache-2.0"), ("Tesseract OCR (kèm trong bộ cài)", "Apache-2.0"),
+    ("OpenCV", "Apache-2.0"),
+    ("PaddleOCR, PaddlePaddle (gói OCR-AI cài riêng)", "Apache-2.0"),
+    ("VietOCR, PyTorch (gói OCR-AI cài riêng)", "Apache-2.0 / BSD"),
 ]
 
 AUTHOR_TEXT = (
@@ -37,7 +40,9 @@ FEATURES = [
     "Bảo mật: mật khẩu AES-256; chống in, sao chép, chỉnh sửa; dấu bản quyền; che thông tin",
     "In và xem trước khi in; máy in ảo PDF Studio Printer",
     "Nhiều tài liệu trong một cửa sổ (thẻ); mở file PDF bằng nhấp đúp; tệp mở gần đây",
-    "Nhận dạng chữ tiếng Việt (OCR); so sánh hai phiên bản",
+    "OCR tiếng Việt giữ cấu trúc: bảng (ô gộp), hình, dấu, chữ ký, cỡ chữ, chữ đậm → Word, Excel, PowerPoint",
+    "OCR-AI (PaddleOCR + VietOCR) chính xác hơn, chạy CPU hoặc GPU NVIDIA – gói tải và cài riêng khi cần",
+    "So sánh hai phiên bản",
     "Chuyển PDF sang Word, Excel, PowerPoint, ảnh, văn bản",
     "Tạo PDF từ Word, Excel, PowerPoint, ảnh, văn bản",
 ]
