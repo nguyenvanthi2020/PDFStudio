@@ -210,7 +210,8 @@ class MergeDialog(QDialog):
 # -------------------------------------------------------------------- OCR
 class OcrDialog(QDialog):
     def __init__(self, languages: list[str], page_count: int, parent=None,
-                 engine: str = "tesseract", ai_installed: bool = False) -> None:
+                 engine: str = "tesseract", ai_installed: bool = False,
+                 ocr_font: str = "Times New Roman") -> None:
         super().__init__(parent)
         self.setWindowTitle("Nhận dạng chữ (OCR)")
         form = QFormLayout(self)
@@ -253,6 +254,10 @@ class OcrDialog(QDialog):
                             "Word/Excel/PowerPoint/TXT: dựng lại tài liệu sửa được, giữ bảng (cả ô "
                             "gộp), hình, dấu, chữ ký, cỡ chữ, chữ đậm, căn lề.")
         form.addRow("Lưu kết quả dạng:", self.fmt)
+        from .page_dialogs import FontCombo
+        self.ocr_font = FontCombo(ocr_font)
+        self.ocr_font.setToolTip("Font chữ của tệp Word / Excel / PowerPoint kết quả")
+        form.addRow("Font chữ kết quả:", self.ocr_font)
         self.fmt_hint = QLabel()
         self.fmt_hint.setWordWrap(True)
         self.fmt_hint.setStyleSheet("color:#64748b")
@@ -272,6 +277,7 @@ class OcrDialog(QDialog):
             key = self.fmt.currentData()
             self.fmt_hint.setText(hints.get(key, ""))
             self.skip.setEnabled(key == "pdf")       # Word/Excel…: nhận dạng mọi trang đã chọn
+            self.ocr_font.setEnabled(key not in ("pdf", "txt"))
         self.fmt.currentIndexChanged.connect(on_fmt)
         on_fmt()
         def on_engine(_i: int = 0) -> None:

@@ -100,7 +100,21 @@ def ocr_export(src_path: str, dst_path: str, fmt: str = "pdf", lang: str = OCR_L
                dpi: int = OCR_DPI, skip_text_pages: bool = True,
                pages: list[int] | None = None,
                progress: Progress | None = None, cancelled: Cancelled | None = None,
-               engine: str = "tesseract", device: str = "auto") -> dict:
+               engine: str = "tesseract", device: str = "auto", font: str | None = None) -> dict:
+    """font: font chữ của tệp Word/Excel/PowerPoint kết quả (mặc định Times New Roman)."""
+    from . import ocr_build
+    old_font = ocr_build.FONT
+    if font:
+        ocr_build.FONT = font
+    try:
+        return _ocr_export(src_path, dst_path, fmt, lang, dpi, skip_text_pages, pages,
+                           progress, cancelled, engine, device)
+    finally:
+        ocr_build.FONT = old_font
+
+
+def _ocr_export(src_path, dst_path, fmt, lang, dpi, skip_text_pages, pages, progress,
+                cancelled, engine, device) -> dict:
     if fmt not in FORMATS:
         raise ValueError(f"Định dạng không hỗ trợ: {fmt}")
     if engine not in ENGINES:

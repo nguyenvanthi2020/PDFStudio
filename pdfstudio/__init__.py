@@ -1,6 +1,6 @@
 """PDF Studio – đọc, chỉnh sửa, ký, bảo mật, OCR, so sánh và chuyển đổi PDF sang Word/Excel."""
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 APP_NAME = "PDF Studio"
 
 AUTHOR_NAME = "Nguyễn Văn Thị"
@@ -27,22 +27,11 @@ AUTHOR_TEXT = (
 )
 
 FEATURES = [
-    "Đọc PDF: cuộn liên tục, thu phóng, hình thu nhỏ, tìm kiếm",
-    "Đọc kiểu lật trang như quyển sách (một hoặc hai trang)",
-    "Khung Mục lục (dấu trang) để điều hướng; dò tiêu đề khi tài liệu chưa có mục lục",
-    "Mở mượt file nặng (bản đồ khổ lớn): vẽ trang ở tiến trình riêng, không treo máy",
-    "Lớp nội dung (OCG): xem và bật/tắt từng lớp của bản đồ PDF",
-    "Tự kiểm tra và cập nhật phiên bản mới từ GitHub",
-    "Quản lý trang: xoay, xoá, chèn, sắp xếp, trích, gộp, tách",
-    "Chú thích: tô sáng, gạch chân, ghi chú, chèn chữ, vẽ tay",
-    "Sửa chữ có sẵn; tìm và thay thế",
-    "Chữ ký hình ảnh và chữ ký số PAdES (file .pfx hoặc USB token)",
-    "Bảo mật: mật khẩu AES-256; chống in, sao chép, chỉnh sửa; dấu bản quyền; che thông tin",
-    "In và xem trước khi in; máy in ảo PDF Studio Printer",
-    "Nhiều tài liệu trong một cửa sổ (thẻ); mở file PDF bằng nhấp đúp; tệp mở gần đây",
-    "OCR tiếng Việt giữ cấu trúc: bảng (ô gộp), hình, dấu, chữ ký, cỡ chữ, chữ đậm → Word, Excel, PowerPoint",
-    "OCR-AI (PaddleOCR + VietOCR) chính xác hơn, chạy CPU hoặc GPU NVIDIA – gói tải và cài riêng khi cần",
-    "So sánh hai phiên bản",
-    "Chuyển PDF sang Word, Excel, PowerPoint, ảnh, văn bản",
-    "Tạo PDF từ Word, Excel, PowerPoint, ảnh, văn bản",
+    "Đọc, in, quản lý trang PDF; mở mượt file nặng, bản đồ nhiều lớp",
+    "Sửa chữ trực tiếp như Word: font, cỡ, kiểu, màu, canh lề, giãn dòng",
+    "Căn thẳng trang scan, xén trang, đổi khổ giấy",
+    "OCR tiếng Việt giữ bảng, hình, định dạng; OCR-AI (CPU/GPU) tuỳ chọn",
+    "Chuyển đổi PDF ⇄ Word, Excel, PowerPoint, ảnh",
+    "Chữ ký hình ảnh, chữ ký số; bảo mật và che thông tin",
+    "So sánh hai phiên bản; tự cập nhật từ GitHub",
 ]

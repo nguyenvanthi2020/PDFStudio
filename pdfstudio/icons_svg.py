@@ -24,6 +24,10 @@ ICONS: dict[str, str] = {
     "save_as": '<path d="M5 4h11l4 4v4 M12 20H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1"/>'
                '<path d="M8 4v5h7V4"/>'
                f'<path d="M14 21v-2.5l5-5 2.5 2.5-5 5z" stroke="{BLUE}"/>',
+    "save_dirty": f'<g stroke="{BLUE}"><path d="M5 4h11l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" '
+                  f'fill="{BLUE}" fill-opacity=".14"/>'
+                  '<path d="M8 4v5h7V4"/><rect x="7" y="13" width="10" height="7" rx="1"/></g>'
+                  f'<circle cx="19.5" cy="4.5" r="3" fill="{AMBER}" stroke="none"/>',
     "undo": '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
     "redo": '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
     "zoom_in": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21 M8 10.5h5 M10.5 8v5"/>',
@@ -47,6 +51,25 @@ ICONS: dict[str, str] = {
     "edit_text": '<path d="M4 20h16"/>'
                  f'<path d="M6 16.5V13l9-9 3.5 3.5-9 9z M13 6l3.5 3.5" stroke="{BLUE}"/>',
     "erase": '<path d="M4 15l9-9 7 7-6 6H8z M9.5 9.5l7 7"/><path d="M14 19h7"/>',
+    "align_left": '<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>',
+    "align_center": '<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>',
+    "align_right": '<path d="M4 6h16M10 10h10M4 14h16M10 18h10"/>',
+    "align_justify": '<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>',
+    "line_spacing": '<path d="M11 6h10M11 10h10M11 14h10M11 18h10"/>'
+                    f'<path d="M5 4v16M3 6.5L5 4l2 2.5M3 17.5L5 20l2-2.5" stroke="{BLUE}"/>',
+    "select_text": '<path d="M9 4h2.5M12.5 4H15M12 4v16M9 20h2.5M12.5 20H15"/>'
+                   f'<rect x="3" y="9" width="18" height="6" rx="1" fill="{BLUE}" fill-opacity=".25" stroke="{BLUE}"/>',
+    "deskew": '<path d="M7 4.5l11 2-2.5 14-11-2z" stroke-dasharray="2 1.6"/>'
+              f'<rect x="5" y="4" width="13" height="16" rx="1" stroke="{BLUE}"/>'
+              f'<path d="M20 10a8 8 0 0 0-2-4.5 M20 10l-2.3-.6 M20 10l.7-2.2" stroke="{GREEN}"/>',
+    "crop": '<path d="M6 2v16h16 M2 6h16v16"/>'
+            f'<rect x="9" y="9" width="6" height="6" stroke="{BLUE}"/>',
+    "auto_crop": '<path d="M6 2v16h16 M2 6h16v16"/>'
+                 f'<path d="M10 13l2-4 2 4 M10.7 11.8h2.6" stroke="{BLUE}"/>',
+    "paper_size": f'<path d="{_PAGE}"/>'
+                  f'<path d="M9 13h7 M9 13l2-2 M9 13l2 2 M16 13l-2-2 M16 13l-2 2" stroke="{BLUE}"/>',
+    "font": '<path d="M4 20l6-16h1l6 16 M6.5 14h8"/>'
+            f'<path d="M17 20h4 M19 9v11 M17 9h4" stroke="{BLUE}"/>',
     "rotate_left": '<path d="M4 4v5h5"/><path d="M4.6 9a8 8 0 1 1 1.6 8"/>',
     "rotate_right": '<path d="M20 4v5h-5"/><path d="M19.4 9a8 8 0 1 0-1.6 8"/>',
     "delete": f'<g stroke="{RED}"><path d="M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6"/></g>',

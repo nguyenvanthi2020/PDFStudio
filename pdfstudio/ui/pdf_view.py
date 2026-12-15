@@ -35,6 +35,7 @@ BASE_CACHE_MB = 160              # bộ nhớ đệm ảnh xem trước (hiện 
 
 class Tool(Enum):
     HAND = "hand"
+    SELECT = "select"
     HIGHLIGHT = "highlight"
     UNDERLINE = "underline"
     STRIKE = "strike"
@@ -48,12 +49,15 @@ class Tool(Enum):
     SIG_DELETE = "sig_delete"
     DIGITAL_SIGN = "digital_sign"
     REDACT = "redact"
+    CROP = "crop"
 
 
 RECT_TOOLS = {Tool.HIGHLIGHT, Tool.UNDERLINE, Tool.STRIKE, Tool.RECT, Tool.TEXT,
-              Tool.SIGNATURE, Tool.DIGITAL_SIGN, Tool.REDACT}
+              Tool.SIGNATURE, Tool.DIGITAL_SIGN, Tool.REDACT, Tool.CROP}
 STAMP_TOOLS = {Tool.SIGNATURE, Tool.DIGITAL_SIGN}
-CLICK_TOOLS = {Tool.NOTE, Tool.EDIT_TEXT, Tool.ERASE, Tool.SIG_DELETE}
+CLICK_TOOLS = {Tool.NOTE, Tool.ERASE, Tool.SIG_DELETE}
+TEXT_TOOLS = {Tool.SELECT, Tool.EDIT_TEXT}   # bôi đen chữ bằng kéo chuột
+DRAG_PX = 4          # kéo chuột quá chừng này (điểm ảnh) mới tính là bôi đen
 
 
 def pixmap_to_qimage(pix: fitz.Pixmap) -> QImage:
@@ -138,6 +142,10 @@ class PdfView(QGraphicsView):
         self._ink_strokes: list[list[tuple[float, float]]] = []
         self._ink_page: int | None = None
 
+        self.inline = None                       # InlineText (sửa chữ tại chỗ) – do cửa sổ chính gắn
+        self._txt_press: tuple[int, QPointF] | None = None
+        self._txt_drag = False
+        self._to_scene = False
         # Ảnh xem trước chữ ký đi theo con trỏ
         self._stamp_pixmap: QPixmap | None = None
         self._stamp_width_pt = 150.0
@@ -183,6 +191,11 @@ class PdfView(QGraphicsView):
 
     def set_tool(self, tool: Tool) -> None:
         self.finish_ink()
+        if self.inline is not None:
+            if tool != Tool.EDIT_TEXT:
+                self.inline.commit()
+            if tool not in TEXT_TOOLS:
+                self.inline.clear_selection()
         if tool not in STAMP_TOOLS:
             self._hide_stamp()
         self.tool = tool
@@ -191,7 +204,7 @@ class PdfView(QGraphicsView):
             self.viewport().setCursor(Qt.OpenHandCursor)
         else:
             self.setDragMode(QGraphicsView.NoDrag)
-            cursor = Qt.IBeamCursor if tool in (Tool.EDIT_TEXT, Tool.HIGHLIGHT,
+            cursor = Qt.IBeamCursor if tool in (Tool.EDIT_TEXT, Tool.SELECT, Tool.HIGHLIGHT,
                                                 Tool.UNDERLINE, Tool.STRIKE) else Qt.CrossCursor
             self.viewport().setCursor(cursor)
 
@@ -206,6 +219,10 @@ class PdfView(QGraphicsView):
                 self.client.note_change(None)
         self._inflight.clear()
         page = self.current_page() if keep_position else 0
+        if self.inline is not None:
+            self.inline.discard()    # khung soạn chữ nằm trong cảnh sắp bị xoá
+        self._txt_press = None
+        self._to_scene = False
         self._scene.clear()          # xoá cả các item tạm (khung chọn, nét vẽ)
         self._frames.clear()
         self._overlays.clear()
@@ -465,6 +482,8 @@ class PdfView(QGraphicsView):
             self._render_timer.start()
 
     def set_zoom(self, z: float) -> None:
+        if self.inline is not None and self.inline.editing:
+            self.inline.commit()             # cảnh sắp dựng lại → ghi đoạn đang sửa
         z = max(MIN_ZOOM, min(MAX_ZOOM, z))
         if abs(z - self.zoom) < 1e-3:
             return
@@ -552,10 +571,30 @@ class PdfView(QGraphicsView):
         super().resizeEvent(e)
         self._render_timer.start()
 
+    def _edit_text_press(self, e, sp: QPointF) -> None:
+        if self.inline is not None and self.inline.editing and self.inline.contains(sp):
+            self._to_scene = True                # chuột trong khung soạn → để ô chữ xử lý
+            return super().mousePressEvent(e)
+        frame = self._frame_at(sp)
+        if frame is None:
+            if self.inline is not None and self.inline.editing:
+                self.inline.commit()
+            return
+        self._txt_press = (frame.index, sp)
+        self._txt_drag = False
+
     def mousePressEvent(self, e) -> None:
         if self.tool == Tool.HAND or e.button() != Qt.LeftButton:
             return super().mousePressEvent(e)
         sp = self.mapToScene(e.position().toPoint())
+        if self.tool in TEXT_TOOLS:
+            return self._edit_text_press(e, sp)
+        if self.inline is not None and self.inline.editing:    # công cụ Thêm chữ đang gõ
+            if self.inline.contains(sp):
+                self._to_scene = True
+                return super().mousePressEvent(e)
+            self.inline.commit()
+            return
         frame = self._frame_at(sp)
         if frame is None:
             return
@@ -582,6 +621,19 @@ class PdfView(QGraphicsView):
 
     def mouseMoveEvent(self, e) -> None:
         sp = self.mapToScene(e.position().toPoint())
+        if self._to_scene:
+            return super().mouseMoveEvent(e)
+        if self._txt_press is not None:
+            pno, start = self._txt_press
+            if not self._txt_drag:
+                d = self.mapFromScene(sp) - self.mapFromScene(start)
+                if abs(d.x()) + abs(d.y()) < DRAG_PX:
+                    return
+                self._txt_drag = True
+                self.inline.begin_select(pno)
+            fr = self._frames[pno]
+            self.inline.select(pno, self._to_pdf(fr, start), self._to_pdf(fr, sp))
+            return
         if self.tool in STAMP_TOOLS and self._rubber is None:
             self._update_stamp(sp)
         if self._drag_start is None:
@@ -595,6 +647,19 @@ class PdfView(QGraphicsView):
             self._ink_item.setPath(self._ink_path)
 
     def mouseReleaseEvent(self, e) -> None:
+        if self._to_scene:
+            self._to_scene = False
+            return super().mouseReleaseEvent(e)
+        if self._txt_press is not None:
+            pno, start = self._txt_press
+            self._txt_press = None
+            if self._txt_drag:
+                self.inline.finish_select()
+            elif self.tool == Tool.SELECT:
+                self.inline.clear_selection()
+            else:
+                self.pointClicked.emit(pno, self._to_pdf(self._frames[pno], start))
+            return
         if self._drag_start is None:
             return super().mouseReleaseEvent(e)
         sp = self.mapToScene(e.position().toPoint())
@@ -638,7 +703,36 @@ class PdfView(QGraphicsView):
             self._scene.removeItem(self._ink_item)
         self._ink_item = None
 
+    _EDIT_KEYS = {Qt.Key_B, Qt.Key_I, Qt.Key_U, Qt.Key_L, Qt.Key_E, Qt.Key_R, Qt.Key_J,
+                  Qt.Key_Equal, Qt.Key_Plus, Qt.Key_Return, Qt.Key_Enter}
+
+    def event(self, e) -> bool:
+        # Đang gõ trong khung soạn: giữ các phím tắt định dạng (Ctrl+B/I/U, Ctrl+L/E/R/J,
+        # Ctrl+=…) cho khung soạn thay vì lệnh của cửa sổ (xoay trang, đổi công cụ…)
+        from PySide6.QtCore import QEvent
+        if e.type() == QEvent.ShortcutOverride and self.inline is not None \
+                and self.inline.editing and e.modifiers() & Qt.ControlModifier \
+                and e.key() in self._EDIT_KEYS:
+            e.accept()
+            return True
+        return super().event(e)
+
+    def contextMenuEvent(self, e) -> None:
+        if self.tool not in TEXT_TOOLS or self.inline is None:
+            return super().contextMenuEvent(e)
+        if self.inline.editing:
+            return super().contextMenuEvent(e)     # menu Cắt/Chép/Dán của ô chữ
+        sp = self.mapToScene(e.pos())
+        frame = self._frame_at(sp)
+        self.inline.context_menu(e.globalPos(), frame.index if frame else None,
+                                 self._to_pdf(frame, sp) if frame else None)
+
     def keyPressEvent(self, e) -> None:
+        if self.inline is not None and (self.tool in TEXT_TOOLS or self.inline.editing):
+            if self.inline.key(e):
+                return
+            if self.inline.editing:
+                return super().keyPressEvent(e)    # gõ chữ vào ô đang sửa
         if e.key() in (Qt.Key_Return, Qt.Key_Enter) and self.tool == Tool.INK:
             self.finish_ink()
         elif e.key() == Qt.Key_Escape:

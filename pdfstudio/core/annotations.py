@@ -83,15 +83,21 @@ def add_ink(page: fitz.Page, strokes: list[list[tuple[float, float]]],
 
 
 def insert_text_box(page: fitz.Page, rect: fitz.Rect, text: str,
-                    fontsize: float = 11, color=(0, 0, 0)) -> None:
+                    fontsize: float = 11, color=(0, 0, 0), family: str | None = None,
+                    bold: bool = False, italic: bool = False) -> None:
     """Chèn chữ (có dấu tiếng Việt) trực tiếp vào nội dung trang.
 
     Annotation FreeText của PDF chỉ dùng font chuẩn không có dấu tiếng Việt,
     nên ở đây chữ được ghi thẳng vào trang bằng font TrueType nhúng.
     Tự thu nhỏ cỡ chữ nếu không vừa khung.
     """
-    fontfile = vietnamese_font()
-    kwargs = {"fontname": _FONT_ALIAS, "fontfile": fontfile} if fontfile else {"fontname": "helv"}
+    if family:
+        from .text_edit import _font_kwargs
+        kwargs = _font_kwargs(bold, italic, family)
+    else:
+        fontfile = vietnamese_font(bold=bold)
+        kwargs = ({"fontname": _FONT_ALIAS + ("b" if bold else ""), "fontfile": fontfile}
+                  if fontfile else {"fontname": "helv"})
     size = fontsize
     while size >= 4:
         # insert_textbox trả về số âm nếu chữ tràn khung (và khi đó không ghi gì)

@@ -65,6 +65,51 @@ def _heavy_object_count(doc) -> int:
         return 0
 
 
+class _InlineHost:
+    """Cầu nối giữa bộ sửa chữ tại chỗ (InlineText) của một thẻ và cửa sổ chính."""
+
+    def __init__(self, win, tab) -> None:
+        self.win, self.tab = win, tab
+
+    def doc(self):
+        return self.tab.pdf.doc
+
+    def apply(self, page_no: int, fn, msg: str) -> None:
+        pdf = self.tab.pdf
+        pdf.checkpoint()
+        try:
+            changed = fn(pdf.page(page_no))
+        except Exception as e:  # noqa: BLE001
+            pdf.discard_checkpoint()
+            self.win._error(f"Không ghi được chữ:\n{e}")
+            return
+        if changed is False:
+            pdf.discard_checkpoint()
+            return
+        if self.tab is self.win.tab:
+            self.win._after_page_change(page_no)
+            self.win.statusBar().showMessage(msg, 4000)
+        else:
+            self.tab.view.refresh_page(page_no)
+
+    def status(self, msg: str) -> None:
+        self.win.statusBar().showMessage(msg, 8000)
+
+    def default_family(self) -> str:
+        from ..core import fonts
+        return fonts.default_family()
+
+    def edit_with_dialog(self, page_no: int, pt) -> None:
+        self.win._edit_text_dialog(page_no, pt)
+
+    def changed(self) -> None:
+        if self.tab is self.win.tab:
+            self.win._update_save_state()
+
+    def can_modify(self) -> bool:
+        return self.tab.pdf.permitted(fitz.PDF_PERM_MODIFY)
+
+
 class DocumentTab(QWidget):
     """Một thẻ = một tài liệu: dữ liệu PDF, khung xem và trạng thái tìm kiếm riêng."""
 
@@ -126,6 +171,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(app_icon())
         self.recent = RecentFiles(self._load_recent())
         self._closed: list[str] = []          # tệp của các thẻ vừa đóng (Ctrl+Shift+T)
+        self._init_fonts()
 
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -311,19 +357,35 @@ class MainWindow(QMainWindow):
         self.a_scrub = A("Xoá thông tin ẩn…", self.scrub, ico="scrub")
         self.a_secinfo = A("Thông tin bảo mật…", self.security_info, ico="shield_info")
 
+        # Hình học trang, font
+        self.a_deskew = A("Căn thẳng trang scan…", self.deskew, "Ctrl+Shift+D", ico="deskew",
+                          tip="Xoay lại trang scan bị nghiêng cho thẳng (tự nhận góc hoặc chỉnh tay)")
+        self.a_autocrop = A("Tự xén lề trắng…", self.auto_crop, ico="auto_crop",
+                            tip="Cắt lề trắng và viền đen thừa của bản scan")
+        self.a_uncrop = A("Bỏ xén trang", self.uncrop, tip="Hiện lại toàn bộ trang đã xén")
+        self.a_page_size = A("Đổi khổ giấy…", self.page_size, ico="paper_size",
+                             tip="Đưa trang về khổ A4, A3, Letter…")
+        self.a_default_font = A("Font chữ mặc định…", self.default_font, ico="font",
+                                tip="Font dùng khi thêm/sửa chữ và cho tệp Word do OCR tạo")
+
         # Công cụ thao tác trên trang – chỉ chọn một
         self.tool_group = QActionGroup(self)
         self.tool_actions: dict[Tool, QAction] = {}
         for tool, text, key, ico, tip in (
             (Tool.HAND, "Cuộn / di chuyển", "H", "hand", None),
+            (Tool.SELECT, "Chọn chữ", "V", "select_text",
+             "Chọn chữ: kéo chuột bôi đen rồi Ctrl+C để sao chép (Ctrl+A: cả trang)"),
             (Tool.HIGHLIGHT, "Tô sáng", "Ctrl+Shift+H", "highlight", "Tô sáng: kéo chọn vùng chữ"),
             (Tool.UNDERLINE, "Gạch chân", None, "underline", "Gạch chân: kéo chọn vùng chữ"),
             (Tool.STRIKE, "Gạch ngang", None, "strike", "Gạch ngang: kéo chọn vùng chữ"),
             (Tool.NOTE, "Ghi chú", None, "note", "Ghi chú: bấm vào vị trí cần ghi chú"),
-            (Tool.TEXT, "Thêm chữ", None, "text", "Thêm chữ: kéo khung (hoặc bấm) rồi nhập chữ"),
+            (Tool.TEXT, "Thêm chữ", None, "text",
+             "Thêm chữ: bấm vào trang rồi gõ ngay (Enter xuống dòng, Ctrl+Enter ghi, Esc huỷ)"),
             (Tool.RECT, "Khung", None, "rect", "Vẽ khung chữ nhật"),
             (Tool.INK, "Vẽ tay", None, "ink", "Vẽ tay: vẽ nhiều nét, Enter (hoặc đổi công cụ) để ghi"),
-            (Tool.EDIT_TEXT, "Sửa chữ", "Ctrl+E", "edit_text", "Sửa chữ: bấm vào chữ cần sửa"),
+            (Tool.EDIT_TEXT, "Sửa chữ", "Ctrl+E", "edit_text",
+             "Sửa chữ: bấm vào chữ để sửa tại chỗ (thanh định dạng: font, cỡ, kiểu, màu, canh lề), "
+             "bấm chỗ trống để thêm chữ, kéo để bôi đen rồi xoá / đổi định dạng"),
             (Tool.ERASE, "Xoá chú thích / chữ ký", None, "erase",
              "Xoá: bấm vào chú thích hoặc chữ ký cần xoá"),
             (Tool.SIGNATURE, "Đặt chữ ký", None, "signature",
@@ -334,6 +396,8 @@ class MainWindow(QMainWindow):
              "Bấm hoặc kéo khung để đặt chữ ký số (Esc: thôi)"),
             (Tool.REDACT, "Đánh dấu vùng cần che", "Ctrl+Shift+R", "redact",
              "Che thông tin: kéo khung quanh vùng cần che (chưa xoá ngay)"),
+            (Tool.CROP, "Xén trang (kéo khung)", None, "crop",
+             "Xén trang: kéo khung quanh phần cần giữ lại"),
         ):
             a = A(text, None, key, tip=tip, checkable=True, ico=ico)
             a.setData(tool)
@@ -386,15 +450,19 @@ class MainWindow(QMainWindow):
                   self.a_printer, self.a_default_app, None, self.a_close, self.a_quit):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Sửa")
-        for a in (self.a_undo, self.a_redo, None, self.a_find, self.a_replace):
+        for a in (self.a_undo, self.a_redo, None, self.tool_actions[Tool.SELECT],
+                  self.tool_actions[Tool.EDIT_TEXT], self.tool_actions[Tool.TEXT], None,
+                  self.a_find, self.a_replace, None, self.a_default_font):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("T&rang")
-        for a in (self.a_rot_l, self.a_rot_r, None, self.a_blank, self.a_dup,
-                  self.a_del_page, None, self.a_extract):
+        for a in (self.a_rot_l, self.a_rot_r, self.a_deskew, None,
+                  self.tool_actions[Tool.CROP], self.a_autocrop, self.a_uncrop, self.a_page_size,
+                  None, self.a_blank, self.a_dup, self.a_del_page, None, self.a_extract):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Chú thích")
         for t, a in self.tool_actions.items():
-            if t not in (Tool.SIGNATURE, Tool.SIG_DELETE, Tool.DIGITAL_SIGN, Tool.REDACT):
+            if t not in (Tool.SIGNATURE, Tool.SIG_DELETE, Tool.DIGITAL_SIGN, Tool.REDACT,
+                         Tool.CROP, Tool.SELECT):
                 m.addAction(a)
         self.sig_menu = self._build_signature_menu()
         mb.addMenu(self.sig_menu)
@@ -504,12 +572,13 @@ class MainWindow(QMainWindow):
         tools.setIconSize(QSize(22, 22))
         self.addToolBar(tools)
         for t, a in self.tool_actions.items():
-            if t not in (Tool.SIGNATURE, Tool.DIGITAL_SIGN):
+            if t not in (Tool.SIGNATURE, Tool.DIGITAL_SIGN, Tool.CROP):
                 tools.addAction(a)
             if t == Tool.ERASE:
                 tools.addSeparator()
         tools.addSeparator()
-        for a in (self.a_rot_l, self.a_rot_r, self.a_blank, self.a_del_page):
+        for a in (self.a_rot_l, self.a_rot_r, self.a_deskew, self.tool_actions[Tool.CROP],
+                  self.a_blank, self.a_del_page):
             tools.addAction(a)
 
     def _wire(self) -> None:
@@ -535,6 +604,8 @@ class MainWindow(QMainWindow):
         v = tab.view
         v.rectDrawn.connect(self._on_rect)
         v.pointClicked.connect(self._on_click)
+        from .inline_text import InlineText
+        v.inline = InlineText(v, _InlineHost(self, tab))
         v.inkDrawn.connect(self._on_ink)
         v.toolCancelled.connect(lambda: self.set_tool(Tool.HAND))
         v.currentPageChanged.connect(self._on_page_changed)
@@ -564,6 +635,10 @@ class MainWindow(QMainWindow):
     def _on_tab_changed(self, _i: int) -> None:
         if self.tabs.count() == 0:
             return
+        for i in range(self.tabs.count()):          # thẻ vừa rời đi: ghi chữ đang sửa dở
+            t = self.tabs.widget(i)
+            if t is not self.tab and t.view.inline is not None and t.view.inline.editing:
+                t.view.inline.commit()
         checked = self.tool_group.checkedAction()
         tool = checked.data() if checked else Tool.HAND
         if tool in (Tool.SIGNATURE, Tool.DIGITAL_SIGN):
@@ -788,7 +863,8 @@ class MainWindow(QMainWindow):
                   self.a_blank, self.a_dup, self.a_extract, self.a_word, self.a_excel,
                   self.a_images, self.a_text, self.a_pptx, self.a_ocr, self.a_zoom_in, self.a_zoom_out,
                   self.a_fit_w, self.a_fit_p, self.a_actual, self.a_zoom_custom, self.a_flip,
-                  self.a_dsign, self.a_dverify,
+                  self.a_dsign, self.a_dverify, self.a_deskew, self.a_autocrop, self.a_uncrop,
+                  self.a_page_size,
                   *self.tool_actions.values()):
             a.setEnabled(has)
         for a in (self.a_encrypt, self.a_decrypt, self.a_redact_find, self.a_redact_apply,
@@ -796,6 +872,7 @@ class MainWindow(QMainWindow):
                   self.a_print, self.a_preview):
             a.setEnabled(has)
         self.a_reopen.setEnabled(bool(self._closed))
+        self._update_save_state()
         self._sync_docks(has)
         self.a_undo.setEnabled(has and self.pdf.can_undo())
         self.a_redo.setEnabled(has and self.pdf.can_redo())
@@ -868,8 +945,10 @@ class MainWindow(QMainWindow):
             (P(fitz.PDF_PERM_PRINT), [self.a_print, self.a_preview]),
             (assemble, [self.a_rot_l, self.a_rot_r, self.a_del_page, self.a_blank, self.a_dup,
                         self.a_insert_pdf]),
+            (modify and assemble, [self.a_deskew, self.a_autocrop, self.a_uncrop, self.a_page_size,
+                                   self.tool_actions[Tool.CROP]]),
             (copy, [self.a_word, self.a_excel, self.a_images, self.a_text, self.a_pptx, self.a_extract,
-                    self.a_split, self.a_ocr]),
+                    self.a_split, self.a_ocr, self.tool_actions[Tool.SELECT]]),
             (form, [self.a_dsign, self.tool_actions[Tool.DIGITAL_SIGN]]),
         ]
         for ok, acts in rules:
@@ -1155,7 +1234,49 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage(f"Đã mở {path}", 4000)
 
+    def _init_fonts(self) -> None:
+        """Quét font của máy ở luồng nền (lần đầu vài giây, sau đó đọc đệm) và đặt font mặc định."""
+        import threading
+
+        from ..core import fonts
+        fam = str(self.settings.value("font/default", "") or "")
+
+        def work() -> None:
+            try:
+                fonts.faces()
+                if fam:
+                    fonts.set_default_family(fam)
+            except Exception:  # noqa: BLE001 – thiếu font không được làm hỏng việc mở ứng dụng
+                pass
+        if os.environ.get("PDFSTUDIO_NO_FONT_SCAN") != "1":
+            threading.Thread(target=work, daemon=True).start()
+
+    def _update_save_state(self) -> None:
+        """Nút Lưu sáng (màu xanh, có chấm) khi tài liệu có thay đổi chưa lưu, kể cả đoạn chữ
+        đang gõ dở; lưu xong thì tối lại."""
+        if self.tabs.count() == 0:
+            return
+        inline = getattr(self.view, "inline", None)
+        dirty = self.pdf.is_open and (self.pdf.modified or bool(inline and inline.pending))
+        self.a_save.setEnabled(dirty or (self.pdf.is_open and self.pdf.path is None))
+        want = "save_dirty" if dirty else "save"
+        if getattr(self, "_save_icon", None) != want:
+            self._save_icon = want
+            self.a_save.setIcon(icon(want))
+        self.a_save.setToolTip("Lưu (Ctrl+S) – tài liệu có thay đổi chưa lưu" if dirty else
+                               "Lưu (Ctrl+S) – không có thay đổi")
+        self.tabs.setTabText(self.tabs.currentIndex(), self.tab.title() +
+                             (" •" if inline is not None and inline.pending
+                              and not self.pdf.modified else ""))
+
+    def _commit_text(self) -> None:
+        """Ghi đoạn chữ đang sửa tại chỗ (nếu có) trước khi lưu, in, đóng…"""
+        inline = getattr(self.view, "inline", None) if self.tabs.count() else None
+        if inline is not None and inline.editing:
+            inline.commit()
+
     def save(self) -> bool:
+        self._commit_text()
         if not self.pdf.is_open:
             return False
         if self.pdf.path is None:
@@ -1170,6 +1291,7 @@ class MainWindow(QMainWindow):
         return True
 
     def save_as(self) -> bool:
+        self._commit_text()
         if not self.pdf.is_open:
             return False
         default = str(self.pdf.path) if self.pdf.path else "tai_lieu.pdf"
@@ -1186,6 +1308,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _maybe_save(self) -> bool:
+        self._commit_text()
         if not (self.pdf.is_open and self.pdf.modified):
             return True
         r = QMessageBox.question(
@@ -1250,10 +1373,15 @@ class MainWindow(QMainWindow):
 
     # ============================================================ hoàn tác
     def undo(self) -> None:
+        inline = self.view.inline
+        if inline is not None and inline.editing:
+            inline.cancel()                 # đang gõ dở → Ctrl+Z bỏ đoạn đang sửa
+            return
         if self.pdf.undo():
             self._after_structure_change()
 
     def redo(self) -> None:
+        self._commit_text()
         if self.pdf.redo():
             self._after_structure_change()
 
@@ -1266,6 +1394,189 @@ class MainWindow(QMainWindow):
         pages = self._selected()
         self.pdf.rotate_pages(pages, deg)
         self._after_structure_change()
+
+    # ------------------------------------------------ căn thẳng, xén, khổ giấy
+    def _page_image(self, pno: int, max_px: int = 900):
+        from .pdf_view import pixmap_to_qimage
+        page = self.pdf.page(pno)
+        z = max_px / max(page.rect.width, page.rect.height, 1)
+        return pixmap_to_qimage(page.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False))
+
+    def _scope_pages(self, scope) -> list[int] | None:
+        try:
+            pages = scope.pages()
+        except ValueError as e:
+            self._error(str(e))
+            return None
+        if not pages:
+            self._error("Chưa chọn trang nào.")
+            return None
+        return pages
+
+    def deskew(self) -> None:
+        from ..core import page_geometry as pg
+        from .page_dialogs import DeskewDialog
+        self._commit_text()
+        if not self.pdf.is_open:
+            return
+        doc = self.pdf.doc
+        dlg = DeskewDialog(self.pdf.page_count, self.view.current_page(),
+                           self.thumbs.selected_pages(), self._page_image,
+                           lambda p: pg.detect_skew(doc[p]), self)
+        if not dlg.exec():
+            return
+        pages = self._scope_pages(dlg.scope)
+        if pages is None:
+            return
+        if not dlg.per_page.isChecked() or len(pages) == 1:
+            angle = dlg.angle
+            if abs(angle) < 0.05:
+                return
+            angles = {p: angle for p in pages}
+            self._apply_deskew(angles)
+            return
+        data = doc.tobytes()          # nhận góc ở luồng nền trên bản sao (không đụng tài liệu đang mở)
+
+        def job(progress, cancelled):
+            out = {}
+            with fitz.open(stream=data, filetype="pdf") as d:
+                for n, p in enumerate(pages):
+                    if cancelled():
+                        raise InterruptedError("Đã huỷ")
+                    progress(n, len(pages), f"Đang đo độ nghiêng trang {p + 1} ({n + 1}/{len(pages)})")
+                    out[p] = pg.detect_skew(d[p])
+            return out
+
+        run_task(self, "Căn thẳng trang scan…", job,
+                 lambda angles: self._apply_deskew({p: a for p, a in angles.items() if abs(a) >= 0.15}),
+                 lambda m: self._error(m, "Căn thẳng"))
+
+    def _apply_deskew(self, angles: dict[int, float]) -> None:
+        from ..core import page_geometry as pg
+        if not angles:
+            QMessageBox.information(self, "Căn thẳng", "Các trang đã thẳng, không cần xoay.")
+            return
+        self.pdf.checkpoint()
+        try:
+            for p, a in angles.items():
+                pg.deskew_page(self.pdf.doc, p, a)
+        except Exception as e:  # noqa: BLE001
+            self.pdf.discard_checkpoint()
+            self._error(f"Không căn thẳng được:\n{e}")
+            return
+        self._after_structure_change()
+        self.statusBar().showMessage(
+            f"Đã căn thẳng {len(angles)} trang (Ctrl+Z để hoàn tác)", 5000)
+
+    def _crop_from_rect(self, page_no: int, rect: fitz.Rect) -> None:
+        from ..core import page_geometry as pg
+        from .page_dialogs import CropApplyDialog
+        if rect.width < 10 or rect.height < 10:
+            return
+        self.view.show_marks([(page_no, rect)], QColor(37, 99, 235, 50))
+        mm = 25.4 / 72
+        dlg = CropApplyDialog(self.pdf.page_count, page_no, self.thumbs.selected_pages(),
+                              f"{rect.width * mm:.0f} × {rect.height * mm:.0f} mm", self)
+        ok = dlg.exec()
+        self.view.clear_marks()
+        if not ok:
+            return
+        pages = self._scope_pages(dlg.scope)
+        if pages is None:
+            return
+        self.pdf.checkpoint()
+        try:
+            n = pg.crop_pages(self.pdf.doc, pages, rect)
+        except Exception as e:  # noqa: BLE001
+            self.pdf.discard_checkpoint()
+            self._error(f"Không xén được:\n{e}")
+            return
+        self.set_tool(Tool.HAND)
+        self._after_structure_change()
+        self.statusBar().showMessage(f"Đã xén {n} trang (Trang ▸ Bỏ xén trang để lấy lại)", 5000)
+
+    def auto_crop(self) -> None:
+        from ..core import page_geometry as pg
+        from .page_dialogs import AutoCropDialog
+        self._commit_text()
+        dlg = AutoCropDialog(self.pdf.page_count, self.view.current_page(),
+                             self.thumbs.selected_pages(), self)
+        if not dlg.exec():
+            return
+        pages = self._scope_pages(dlg.scope)
+        if pages is None:
+            return
+        self.pdf.checkpoint()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            n = pg.auto_crop(self.pdf.doc, pages, pad=dlg.pad_pt)
+        except Exception as e:  # noqa: BLE001
+            self.pdf.discard_checkpoint()
+            self._error(f"Không xén được:\n{e}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if n == 0:
+            self.pdf.discard_checkpoint()
+            QMessageBox.information(self, "Tự xén lề", "Không có lề thừa để xén.")
+            return
+        self._after_structure_change()
+        self.statusBar().showMessage(f"Đã xén lề {n} trang (Ctrl+Z để hoàn tác)", 5000)
+
+    def uncrop(self) -> None:
+        from ..core import page_geometry as pg
+        pages = self._selected()
+        self.pdf.checkpoint()
+        pg.uncrop_pages(self.pdf.doc, pages)
+        self._after_structure_change()
+        self.statusBar().showMessage(f"Đã bỏ xén {len(pages)} trang", 4000)
+
+    def page_size(self) -> None:
+        from ..core import page_geometry as pg
+        from .page_dialogs import PageSizeDialog
+        self._commit_text()
+        cur = self.view.current_page()
+        r = self.pdf.page(cur).rect
+        mm = 25.4 / 72
+        dlg = PageSizeDialog(self.pdf.page_count, cur, self.thumbs.selected_pages(),
+                             f"{r.width * mm:.0f} × {r.height * mm:.0f} mm", self)
+        if not dlg.exec():
+            return
+        pages = self._scope_pages(dlg.scope)
+        if pages is None:
+            return
+        self.pdf.checkpoint()
+        try:
+            pg.resize_pages(self.pdf.doc, pages, dlg.paper.currentData(), dlg.orient.currentData(),
+                            margin=dlg.margin.value() * 72 / 25.4, fit=dlg.fit.currentData())
+        except Exception as e:  # noqa: BLE001
+            self.pdf.discard_checkpoint()
+            self._error(f"Không đổi được khổ giấy:\n{e}")
+            return
+        self._after_structure_change()
+        self.statusBar().showMessage(
+            f"Đã đổi {len(pages)} trang sang khổ {dlg.paper.currentData()} (Ctrl+Z để hoàn tác)", 5000)
+
+    def default_font(self) -> None:
+        from ..core import fonts
+        from .page_dialogs import DefaultFontDialog
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            fonts.faces()                 # lần đầu: quét font của máy (vài giây)
+        finally:
+            QApplication.restoreOverrideCursor()
+        dlg = DefaultFontDialog(fonts.default_family(),
+                                str(self.settings.value("ocr/font", "Times New Roman")), self)
+        if not dlg.exec():
+            return
+        fam = dlg.font_box.family()
+        if fam and fonts.find_family(fam):
+            fonts.set_default_family(fam)
+            self.settings.setValue("font/default", fam)
+        ocr_fam = dlg.ocr.family()
+        if ocr_fam:
+            self.settings.setValue("ocr/font", ocr_fam)
+        self.statusBar().showMessage(f"Font mặc định: {fonts.default_family()}", 4000)
 
     def delete_pages(self) -> None:
         pages = self._selected()
@@ -1333,6 +1644,9 @@ class MainWindow(QMainWindow):
         if tool == Tool.DIGITAL_SIGN:
             self._place_digital_signature(page_no, rect)
             return
+        if tool == Tool.CROP:
+            self._crop_from_rect(page_no, rect)
+            return
         if tool == Tool.REDACT:
             self.pdf.checkpoint()
             sec.mark_redaction(self.pdf.page(page_no), rect)
@@ -1340,6 +1654,9 @@ class MainWindow(QMainWindow):
             n = sec.count_pending_redactions(self.pdf.doc)
             self.statusBar().showMessage(
                 f"Đã đánh dấu {n} vùng cần che – Bảo mật ▸ Áp dụng che vĩnh viễn để xoá hẳn", 6000)
+            return
+        if tool == Tool.TEXT and not self.pdf.page(page_no).rotation:
+            self.view.inline.start_new(page_no, rect.tl)      # gõ thẳng trên trang
             return
         if tool == Tool.TEXT:
             dlg = NoteDialog("Thêm chữ", parent=self)
@@ -1394,19 +1711,24 @@ class MainWindow(QMainWindow):
                 self._after_page_change(page_no)
                 self.statusBar().showMessage("Đã xoá chữ ký (Ctrl+Z để hoàn tác)", 4000)
         elif tool == Tool.EDIT_TEXT:
-            span = text_edit.span_at(page, pt)
-            if span is None:
-                self.statusBar().showMessage(
-                    "Không có chữ tại đây (trang scan? hãy OCR trước)", 4000)
-                return
-            self.view.show_marks([(page_no, span.bbox)])
-            dlg = TextEditDialog(span.text, span.size, span.font, self)
-            if dlg.exec() and dlg.new_text != span.text:
-                self.pdf.checkpoint()
-                text_edit.replace_span(self.pdf.page(page_no), span, dlg.new_text,
-                                       fit_width=dlg.fit.isChecked())
-                self._after_page_change(page_no)
-            self.view.clear_marks()
+            self.view.inline.click(page_no, pt)
+
+    def _edit_text_dialog(self, page_no: int, pt: fitz.Point) -> None:
+        """Sửa chữ bằng hộp thoại (trang bị xoay – không sửa tại chỗ được)."""
+        page = self.pdf.page(page_no)
+        span = text_edit.span_at(page, pt)
+        if span is None:
+            self.statusBar().showMessage(
+                "Không có chữ tại đây (trang scan? hãy OCR trước)", 4000)
+            return
+        self.view.show_marks([(page_no, span.bbox)])
+        dlg = TextEditDialog(span.text, span.size, span.font, self)
+        if dlg.exec() and dlg.new_text != span.text:
+            self.pdf.checkpoint()
+            text_edit.replace_span(self.pdf.page(page_no), span, dlg.new_text,
+                                   fit_width=dlg.fit.isChecked())
+            self._after_page_change(page_no)
+        self.view.clear_marks()
 
     # ============================================================ chữ ký
     def signature_new(self) -> None:
@@ -1852,11 +2174,14 @@ class MainWindow(QMainWindow):
         from .ai_pack_dialog import AiPackDialog, device_setting
         engine = str(self.settings.value("ocr/engine", "tesseract"))
         dlg = OcrDialog(ocr.available_languages(), self.pdf.page_count, self,
-                        engine=engine, ai_installed=ai_pack.installed() is not None)
+                        engine=engine, ai_installed=ai_pack.installed() is not None,
+                        ocr_font=str(self.settings.value("ocr/font", "Times New Roman")))
         if not dlg.exec():
             return
         engine = dlg.engine.currentData()
         self.settings.setValue("ocr/engine", engine)
+        if dlg.ocr_font.family():
+            self.settings.setValue("ocr/font", dlg.ocr_font.family())
         if engine == "ai" and ai_pack.installed() is None:
             AiPackDialog(self.settings, self,
                          intro="Bộ máy OCR-AI chưa được cài. Hãy tải gói OCR-AI rồi chạy OCR lại."
@@ -1903,7 +2228,8 @@ class MainWindow(QMainWindow):
         run_task(self, "Đang nhận dạng chữ…", ocr_export.ocr_export, done, fail,
                  src_path=src, dst_path=out, fmt=fmt, lang=dlg.lang.currentText().strip(),
                  dpi=dlg.dpi.value(), skip_text_pages=dlg.skip.isChecked(), pages=pages,
-                 engine=engine, device=device_setting(self.settings))
+                 engine=engine, device=device_setting(self.settings),
+                 font=str(self.settings.value("ocr/font", "") or "") or None)
 
     def ai_pack_manager(self) -> None:
         from .ai_pack_dialog import AiPackDialog

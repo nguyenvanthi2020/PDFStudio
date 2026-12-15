@@ -10,13 +10,14 @@
 | File nặng | Vẽ trang ở tiến trình riêng nên cửa sổ không bao giờ treo; trang khổ lớn hiện ngay ảnh xem trước rồi vẽ nét theo từng ô ở vùng đang nhìn; hình thu nhỏ chỉ vẽ trang đang thấy; tìm kiếm tài liệu dài có nút Huỷ; giới hạn bộ nhớ hoàn tác và bộ nhớ in |
 | Lớp (OCG) | Bảng *Lớp* liệt kê các lớp nội dung của bản đồ PDF (ArcGIS, QGIS, MapInfo, AutoCAD…) theo đúng nhóm lồng nhau; bật/tắt từng lớp hoặc tất cả; không bị coi là chỉnh sửa tài liệu |
 | Đọc | Đọc kiểu lật trang như quyển sách (F5: hai trang có gáy hoặc một trang, hiệu ứng lật, toàn màn hình); khung *Mục lục* điều hướng theo dấu trang (tô mục đang đọc, tìm không dấu; tài liệu chưa có mục lục thì *Dò tiêu đề* rồi *Lưu thành dấu trang*); cuộn liên tục, phóng to/thu nhỏ (Ctrl + lăn chuột, hoặc gõ tỉ lệ % tuỳ ý trên thanh công cụ / thanh trạng thái), vừa chiều rộng/vừa trang, hình thu nhỏ, tìm kiếm, mở file có mật khẩu, kéo thả file vào cửa sổ |
-| Quản lý trang | Xoay, xoá, chèn trang trắng, nhân đôi, kéo thả sắp xếp, trích trang, chèn PDF khác, gộp nhiều file (giữ mục lục), tách theo nhóm hoặc theo số trang |
+| Quản lý trang | Xoay, xoá, chèn trang trắng, nhân đôi, kéo thả sắp xếp, trích trang, chèn PDF khác, gộp nhiều file (giữ mục lục), tách theo nhóm hoặc theo số trang; **căn thẳng trang scan bị nghiêng** (tự nhận góc từng trang hoặc chỉnh tay có lưới canh, giữ chữ và nét vector); **xén trang** bằng kéo khung, **tự xén lề trắng / viền đen**, bỏ xén; **đổi khổ giấy** (A3/A4/A5/B5/Letter/Legal, đứng/ngang, co giãn vừa khổ) |
 | Chú thích | Tô sáng, gạch chân, gạch ngang (bám theo chữ), ghi chú, khung chữ nhật, vẽ tay, chèn chữ tiếng Việt, xoá chú thích |
 | Chữ ký | Thư viện chữ ký: vẽ tay, nhập từ ảnh chụp/scan (tự xoá nền) hoặc gõ tên; chèn bằng một cú bấm hoặc kéo khung; xoá chữ ký đã chèn; đổi tên, xoá chữ ký trong thư viện |
 | Chữ ký số | Ký số chuẩn PAdES bằng file chứng thư (.pfx/.p12) hoặc USB token (PKCS#11); chữ ký hiển thị (ảnh chữ ký + tên, ngày giờ, lý do) hoặc ẩn; dấu thời gian TSA; ký nhiều người nối tiếp; kiểm tra chữ ký số trong file |
 | In | Máy in ảo **PDF Studio Printer**: in từ Word, Excel, trình duyệt, AutoCAD… ra PDF mở ngay trong PDF Studio (*Tệp ▸ Máy in PDF Studio Printer…* hoặc tuỳ chọn trong bộ cài). Hộp thoại In riêng có xem trước trực tiếp: chọn máy in, trang (vd 1-3, 5), số bản, sắp bộ, khổ giấy, hướng, vừa khổ/kích thước thật, màu/đen trắng, in hai mặt; vẫn mở được hộp thoại in của Windows |
 | Bảo mật | Mật khẩu mở file và giới hạn quyền (AES-256), mức bảo vệ nhanh: chống in / chống sao chép / chống chỉnh sửa / chỉ xem, dấu bản quyền (watermark), chuyển trang thành ảnh, gỡ bảo mật bằng mật khẩu chủ, che thông tin vĩnh viễn (vùng chọn, cụm từ, mẫu email/điện thoại/CCCD), xoá thông tin ẩn, xem trạng thái bảo mật |
-| Sửa chữ có sẵn | Bấm vào chữ để sửa; tìm và thay thế trên toàn tài liệu |
+| Sửa chữ | **Sửa trực tiếp trên trang như Word** (Ctrl+E): bấm vào đoạn chữ là gõ sửa ngay tại chỗ, bấm chỗ trống để thêm chữ, Enter xuống dòng; kéo chuột bôi đen để sao chép (Ctrl+C), xoá (Delete) hoặc đổi font/cỡ/đậm/nghiêng/màu; thanh định dạng nổi; tìm và thay thế trên toàn tài liệu |
+| Font chữ | Chọn trong các font có đủ dấu tiếng Việt cài trên máy: font mặc định của ứng dụng (*Sửa ▸ Font chữ mặc định…*), font cho chữ thêm/sửa, đổi font chữ có sẵn, font của tệp Word/Excel/PowerPoint do OCR tạo |
 | OCR | Tesseract tiếng Việt kèm sẵn. **PDF có lớp chữ**: giữ nguyên trang gốc, chỉ thêm lớp chữ ẩn; trang scan nằm ngang/ngược tự nhận hướng. **Word / Excel / PowerPoint / TXT giữ cấu trúc**: tự xoay, chỉnh nghiêng, nhận bảng kẻ ô (cả ô gộp), hình, con dấu và chữ ký màu, đoạn văn với cỡ chữ, chữ đậm, căn lề, thụt dòng; Word có hai kiểu *văn bản sửa được* và *giữ bố cục trang*; Excel mỗi bảng một sheet, số 1.234.567 thành số |
 | OCR-AI | Bộ máy nhận dạng **PaddleOCR + VietOCR** (tuỳ chọn, cạnh Tesseract): đọc tiếng Việt đúng dấu hơn với bản scan mờ, nghiêng, chữ nhỏ; nhận bố cục trang (bảng không kẻ ô, hình, con dấu). Gói AI **tải và cài riêng** khi cần (*Công cụ ▸ Gói OCR-AI…*): bản CPU, hoặc bản GPU cho card NVIDIA nhanh hơn nhiều lần |
 | So sánh | So hai bản theo dòng rồi theo từ, hiển thị song song có cuộn đồng bộ, tô đỏ/xanh chỗ khác, xuất báo cáo HTML và PDF đã tô màu |
@@ -56,7 +57,7 @@ Không nằm trong bộ cài. Người dùng mở *Công cụ ▸ Gói OCR-AI…
 
 1. Cài [Inno Setup 6](https://jrsoftware.org/isdl.php).
 2. Trong PowerShell (venv đã kích hoạt): `.\build_installer.bat`
-3. Kết quả: `dist_installer\PDFStudio_Setup_1.4.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
+3. Kết quả: `dist_installer\PDFStudio_Setup_1.5.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
 
 Sau khi cài: *Tệp ▸ Đặt làm ứng dụng mặc định cho PDF…* (hoặc tuỳ chọn cuối bộ cài) mở trang Settings của Windows để chọn PDF Studio làm mặc định. Windows không cho phần mềm tự đặt mình làm mặc định – bước chọn cuối do người dùng bấm.
 
@@ -168,7 +169,9 @@ PDFStudio/
 │  ├─ core/                   # lõi xử lý, không phụ thuộc giao diện, dùng được trong script
 │  │  ├─ document.py          # PdfDocument: mở/lưu, hoàn tác, thao tác trang, gộp/tách
 │  │  ├─ annotations.py       # tô sáng, ghi chú, khung, vẽ tay, chèn chữ
-│  │  ├─ text_edit.py         # sửa chữ có sẵn, tìm và thay
+│  │  ├─ text_edit.py         # sửa chữ có sẵn / tại chỗ, bôi đen, đổi font, tìm và thay
+│  │  ├─ page_geometry.py     # căn thẳng trang scan, xén, tự xén lề, đổi khổ giấy
+│  │  ├─ fonts.py             # danh mục font có dấu tiếng Việt trên máy
 │  │  ├─ ocr.py               # OCR → PDF có lớp chữ (Tesseract hoặc OCR-AI)
 │  │  ├─ ocr_layout.py        # phân tích bố cục trang: xoay, nghiêng, bảng, hình, đoạn, cỡ chữ
 │  │  ├─ ocr_build.py         # dựng Word / Excel / PowerPoint / TXT từ bố cục
@@ -189,6 +192,8 @@ PDFStudio/
 │     ├─ pdf_view.py          # khung xem, render lười, xử lý chuột theo công cụ
 │     ├─ thumbnails.py        # hình thu nhỏ, kéo thả sắp xếp trang
 │     ├─ dialogs.py           # các hộp thoại
+│     ├─ inline_text.py       # sửa chữ tại chỗ, bôi đen, thanh định dạng nổi
+│     ├─ page_dialogs.py      # căn thẳng, xén, khổ giấy, chọn font
 │     ├─ start_page.py        # trang bắt đầu (tệp gần đây)
 │     ├─ zoom_box.py          # ô tỉ lệ thu phóng gõ được
 │     ├─ layers_panel.py      # bảng Lớp
@@ -240,3 +245,7 @@ for pdf in Path("bao_cao").glob("*.pdf"):
 | `PDFSTUDIO_NO_UPDATE_CHECK=1` | Không tự kiểm tra cập nhật khi khởi động |
 | `PDFSTUDIO_SOFFICE` | Đường dẫn `soffice.exe` nếu LibreOffice cài ở chỗ lạ |
 | `PDFSTUDIO_AI_DIR` | Thư mục cài gói OCR-AI (mặc định `%LOCALAPPDATA%\PDFStudio\ai`) |
+
+## Support this project
+
+If this project helps you, [☕ buy me a coffee on Ko-fi](https://ko-fi.com/nguyenvanthi). Your support helps me fix bugs, improve documentation, and build new features. Thank you!

@@ -11,6 +11,7 @@ _INI = Path(tempfile.gettempdir()) / f"pdfstudio_test_settings_{os.getpid()}.ini
 os.environ.setdefault("PDFSTUDIO_SETTINGS_INI", str(_INI))
 os.environ.setdefault("PDFSTUDIO_NO_UPDATE_CHECK", "1")
 os.environ.setdefault("PDFSTUDIO_NO_AUTO_OUTLINE", "1")   # mục lục tự động chạy tiến trình con
+os.environ.setdefault("PDFSTUDIO_NO_FONT_SCAN", "1")     # không quét font ở luồng nền khi kiểm thử
 
 
 def pytest_sessionfinish(session, exitstatus):

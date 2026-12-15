@@ -15,6 +15,7 @@ os.environ.setdefault("PDFSTUDIO_NO_UPDATE_CHECK", "1")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pdfstudio.ui.main_window import MainWindow  # noqa: E402
+from pdfstudio.ui.pdf_view import Tool  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -310,4 +311,136 @@ def test_ocr_ai_dialogs(app, tmp_path, monkeypatch):
     assert "Chưa cài" in p.status.text()
     assert not p.b_remove.isEnabled() and not p.b_test.isEnabled()
     assert device_setting(w.settings) in ("auto", "cpu", "cuda")
+    w.close()
+
+
+def _use_fake_fonts():
+    from pdfstudio.config import vietnamese_font
+    from pdfstudio.core import fonts
+    f = vietnamese_font()
+    fonts.set_faces([fonts.Face("Arial", "Regular", f, 0, False, False, True)] if f else [])
+
+
+def test_inline_text_edit_select_delete(app, tmp_path):
+    from pdfstudio.core import text_edit as te
+    _use_fake_fonts()
+
+    def _t(win):                                       # PyMuPDF trả dấu cách không ngắt (U+00A0)
+        return win.pdf.page(0).get_text().replace("\u00a0", " ")
+    a = _pdf(tmp_path / "a.pdf", 1)
+    w = MainWindow()
+    w.open_file(a)
+    w.set_tool(Tool.EDIT_TEXT)
+    il = w.view.inline
+    page = w.pdf.page(0)
+    r = page.search_for("Trang 1")[0]
+    il.click(0, r.tl + (2, 3))                         # bấm vào chữ có sẵn → khung soạn tại chỗ
+    assert il.editing and il.item.toPlainText() == "Trang 1"
+    assert il.bar.isVisibleTo(w.view.viewport()) and il.bar.cancel.isVisibleTo(il.bar)
+    assert il.bar.align() == "left"
+    assert not w.a_save.isEnabled()                    # chưa gõ gì: nút Lưu còn tối
+    il.item.setPlainText("Trang đã sửa tại chỗ")
+    assert il.pending and w.a_save.isEnabled()        # đang gõ dở: nút Lưu sáng lên
+    il.commit()
+    assert not il.editing and "Trang đã sửa tại chỗ" in _t(w)
+    assert w.pdf.modified
+    w.undo()
+    assert "Trang 1" in _t(w)
+    il.click(0, fitz.Point(300, 400))                  # chỉ số dưới khi gõ: H₂O
+    il.item.setPlainText("H2O")
+    cur = il.item.textCursor()
+    cur.setPosition(1)
+    from PySide6.QtGui import QTextCursor
+    cur.setPosition(2, QTextCursor.KeepAnchor)
+    il.item.setTextCursor(cur)
+    il.bar.sub.click()
+    assert il.item_runs() == [[("H", None), ("2", "sub"), ("O", None)]]
+    il.commit()
+    assert "H" in _t(w) and "O" in _t(w)
+    il.click(0, fitz.Point(300, 500))                  # chỗ trống → gõ chữ mới
+    assert il.editing and il.new_at is not None
+    il.item.setPlainText("Chữ mới\nDòng hai")
+    il.commit()
+    assert "Chữ mới" in _t(w) and "Dòng hai" in _t(w)
+    il.click(0, fitz.Point(300, 650))
+    il.cancel()                                        # Esc: không ghi gì
+    assert not il.editing
+    p = w.pdf.page(0)
+    r1, r2 = p.search_for("Chữ")[0], p.search_for("hai")[0]
+    il.select(0, r1.tl + (1, 3), r2.br - (1, 3))
+    assert il.has_selection
+    il.copy()
+    assert QApplication.clipboard().text() == "Chữ mới\nDòng hai"
+    il.finish_select()
+    assert il.bar.isVisibleTo(w.view.viewport()) and not il.bar.cancel.isVisibleTo(il.bar)
+    il.bar.size_box.setValue(18)                       # đổi cỡ trên thanh định dạng → áp dụng ngay
+    assert il.has_selection                            # vẫn giữ vùng chọn để đổi tiếp
+    il.bar.underline.setChecked(True)
+    p = w.pdf.page(0)
+    words = te.words_between(p, p.search_for("Chữ")[0].tl + (1, 3), p.search_for("Chữ")[0].tl + (1, 3))
+    assert abs(te.style_at_words(p, words).size - 18) < 0.6
+    il.select(0, p.search_for("Chữ")[0].tl + (1, 3), p.search_for("mới")[0].br - (1, 3))
+    il.delete_selection()
+    assert "Chữ mới" not in _t(w)
+    il.click(0, fitz.Point(300, 700))                  # đang gõ dở thì lưu → tự ghi trước
+    il.item.setPlainText("Ghi khi lưu")
+    out = tmp_path / "luu.pdf"
+    w.pdf.path = out
+    assert w.save()                                    # lưu: ghi đoạn đang gõ rồi lưu
+    assert "Ghi khi lưu" in _t(w) and not w.a_save.isEnabled()   # lưu xong: nút Lưu tối lại
+    w.set_tool(Tool.SELECT)                            # công cụ Chọn chữ: chỉ chọn và sao chép
+    p = w.pdf.page(0)
+    r = p.search_for("Ghi")[0]
+    il.select(0, r.tl + (1, 3), r.br - (1, 3))
+    il.finish_select()
+    assert not il.bar.isVisibleTo(w.view.viewport())   # không có thanh định dạng
+    il.copy()
+    assert QApplication.clipboard().text() == "Ghi"
+    il.delete_selection()                              # bị bỏ qua ở công cụ Chọn chữ
+    assert "Ghi khi lưu" in _t(w)
+    w.set_tool(Tool.HAND)
+    # canh giữa một đoạn khi sửa
+    w.set_tool(Tool.EDIT_TEXT)
+    r = w.pdf.page(0).search_for("Ghi")[0]
+    il.click(0, r.tl + (1, 3))
+    il.bar.aligns["center"].click()
+    il.bar.spacing_actions[1.5].trigger()
+    assert il.bar.spacing == 1.5 and il.bar.aligns["justify"].isVisibleTo(il.bar)
+    il.commit()
+    assert "Ghi khi lưu" in _t(w)
+    w.pdf.modified = False
+    w.close()
+
+
+def test_page_geometry_dialogs(app, tmp_path):
+    from pdfstudio.ui.page_dialogs import (AutoCropDialog, CropApplyDialog, DefaultFontDialog,
+                                           DeskewDialog, PageSizeDialog)
+    _use_fake_fonts()
+    a = _pdf(tmp_path / "a.pdf", 3)
+    w = MainWindow()
+    w.open_file(a)
+    d = DeskewDialog(3, 1, [], w._page_image, lambda p: 1.25, w)
+    app.processEvents()
+    assert d.angle == pytest.approx(1.2, abs=0.11)    # tự nhận góc khi mở
+    d.slider.setValue(-35)
+    assert d.angle == pytest.approx(-3.5)
+    assert d.scope.pages() == [1]
+    d.scope.r_range.setChecked(True)
+    d.scope.range.setText("1-2")
+    assert d.scope.pages() == [0, 1]
+    w._apply_deskew({0: 2.0})
+    assert w.pdf.modified and w.pdf.page(0).rect.width == pytest.approx(595, abs=1)
+    c = CropApplyDialog(3, 0, [0, 2], "100 × 100 mm", w)
+    assert c.scope.pages() == [0, 2]
+    c.scope.r_all.setChecked(True)
+    assert c.scope.pages() == [0, 1, 2]
+    s = PageSizeDialog(3, 0, [], "210 × 297 mm", w)
+    assert s.paper.currentData() == "A4" and s.fit.currentData() is True
+    ac = AutoCropDialog(3, 0, [], w)
+    assert ac.pad_pt == pytest.approx(5 * 72 / 25.4)
+    f = DefaultFontDialog("Arial", "Arial", w)
+    f.font_box.showPopup()
+    f.font_box.hidePopup()
+    assert f.font_box.family() == "Arial"
+    w.pdf.modified = False
     w.close()
