@@ -404,6 +404,11 @@ def test_inline_text_edit_select_delete(app, tmp_path):
     r = w.pdf.page(0).search_for("Ghi")[0]
     il.click(0, r.tl + (1, 3))
     il.bar.aligns["center"].click()
+    w0 = il.bg.rect().width()
+    for _ in range(3):                                 # bấm canh đều nhiều lần: khung không nở ra
+        il.bar.aligns["justify"].click()
+    assert il.bg.rect().width() <= w0 + 6
+    assert il._reflow and len(il.item_runs()) == 1
     il.bar.spacing_actions[1.5].trigger()
     assert il.bar.spacing == 1.5 and il.bar.aligns["justify"].isVisibleTo(il.bar)
     il.commit()

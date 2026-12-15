@@ -285,3 +285,16 @@ def test_justify_and_line_spacing(fake_fonts):
     te.insert_lines(p2, fitz.Point(100, 100), "Một\nHai", te.TextStyle(None, 10, line_spacing=1.5))
     d = p2.search_for("Hai")[0].y0 - p2.search_for("Một")[0].y0
     assert abs(d - 10 * te.SINGLE_PITCH * 1.5) < 1
+
+
+def test_wrap_runs_fits_width(fake_fonts):
+    st = te.TextStyle("Arial", 11)
+    para = [("Rừng ngập mặn ven biển Bắc Bộ có nhiều loài cây ngập mặn quý như đước vẹt sú mắm "
+             "bần trang, góp phần chắn sóng bảo vệ đê biển và lưu giữ các-bon", None)]
+    lines = te.wrap_runs(para, 200, st)
+    assert len(lines) >= 3
+    assert all(te._runs_width(ln, st) <= 200 + 0.01 for ln in lines)
+    assert " ".join("".join(t for t, _s in ln) for ln in lines) == para[0][0]
+    chem = te.wrap_runs([("Khí CO", None), ("2", "sub"), (" và H", None), ("2", "sub"), ("O", None)],
+                        1000, st)
+    assert chem == [[("Khí CO", None), ("2", "sub"), (" và H", None), ("2", "sub"), ("O", None)]]

@@ -224,6 +224,8 @@ class InlineText(QObject):
         self._initial_align = "left"
         self._initial_spacing = 1.0
         self._pending = False
+        self._reflow = False
+        self._box_w = 0.0
         self._words_cache: tuple[int, list] | None = None
         self._bar: FormatBar | None = None
         view.horizontalScrollBar().valueChanged.connect(self._place_bar)
@@ -329,8 +331,11 @@ class InlineText(QObject):
         v = self.view
         self.page, self.block, self.new_at = page_no, block, new_at
         self._pending = False
+        self._reflow = False
+        self._box_w = v._from_pdf_rect(page_no, block.bbox).width() if block is not None else 0.0
         sr = v._from_pdf_rect(page_no, rect)
-        self.bg = QGraphicsRectItem(sr.adjusted(-2, -2, 2, 2))
+        self._base_rect = sr.adjusted(-2, -2, 2, 2)
+        self.bg = QGraphicsRectItem(self._base_rect)
         self.bg.setBrush(QBrush(Qt.white))
         self.bg.setPen(QPen(QColor(37, 99, 235), 1, Qt.DashLine))
         self.bg.setZValue(40)
@@ -444,27 +449,65 @@ class InlineText(QObject):
     def _apply_item_align(self) -> None:
         if self.item is None:
             return
-        from PySide6.QtGui import QTextOption
-        al = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight,
-              "justify": Qt.AlignJustify}[self.bar.align()]
-        doc = self.item.document()
-        if self.bg is not None and self.bar.align() != "left":
-            doc.setTextWidth(self.bg.rect().width() / max(self.item.scale(), 1e-6))
-        opt = QTextOption(doc.defaultTextOption())
-        opt.setAlignment(al)
-        doc.setDefaultTextOption(opt)
-        # giãn dòng xem trước trong khung soạn
         from PySide6.QtGui import QTextBlockFormat
+        align = self.bar.align()
+        al = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight,
+              "justify": Qt.AlignJustify}[align]
+        doc = self.item.document()
+        scale = max(self.item.scale(), 1e-6)
+        if align == "justify" and not self._reflow and self.block is not None:
+            doc.setTextWidth(self._box_w / scale)   # đặt bề rộng trước khi nối dòng
+            self._reflow_paragraphs()
+        if self._reflow:
+            # bề rộng cố định = bề rộng đoạn gốc (không lấy theo khung nền → khung không nở dần)
+            doc.setTextWidth(self._box_w / scale)
+        elif align != "left" and self._box_w:
+            doc.setTextWidth(-1)               # không tự xuống dòng: dòng dài hơn thì khung rộng ra
+            doc.setTextWidth(max(doc.idealWidth(), self._box_w / scale))
+        elif align != "left":
+            doc.setTextWidth(-1)
+            doc.setTextWidth(doc.idealWidth())
+        else:
+            doc.setTextWidth(-1)
         cur = QTextCursor(doc)
         cur.select(QTextCursor.Document)
         bf = QTextBlockFormat()
+        bf.setAlignment(al)
+        # giãn dòng xem trước trong khung soạn
         bf.setLineHeight(self.bar.spacing * 100 * te.SINGLE_PITCH / 1.17, 1)   # 1 = ProportionalHeight
         cur.mergeBlockFormat(bf)
 
+    def _reflow_paragraphs(self) -> None:
+        """Canh đều: nối các dòng của một đoạn thành một đoạn liền (dòng trống tách đoạn) để chữ
+        tự xuống dòng trong bề rộng đoạn gốc và dàn đều hai bên như Word."""
+        lines = self.item_runs()
+        paras: list[list] = []
+        cur: list = []
+        for ln in lines:
+            text = "".join(t for t, _s in ln)
+            if not text.strip():
+                if cur:
+                    paras.append(cur)
+                    cur = []
+                paras.append([("", None)])
+                continue
+            ln = list(ln)
+            ln[0] = (ln[0][0].lstrip(), ln[0][1])
+            ln[-1] = (ln[-1][0].rstrip(), ln[-1][1])
+            if cur:
+                cur.append((" ", None))
+            cur.extend(ln)
+        if cur:
+            paras.append(cur)
+        self.item.document().clear()
+        self._fill_item(paras)
+        self._reflow = True
+
     def _grow_bg(self) -> None:
+        """Khung nền = vùng đoạn gốc ∪ vùng chữ đang soạn (tính lại từ đầu, không cộng dồn)."""
         if self.item is None or self.bg is None:
             return
-        self.bg.setRect(self.bg.rect().united(self.item.sceneBoundingRect().adjusted(-2, -2, 2, 2)))
+        self.bg.setRect(self._base_rect.united(self.item.sceneBoundingRect().adjusted(-2, -2, 2, 2)))
         self._place_bar()
 
     def _notify(self) -> None:
@@ -500,8 +543,20 @@ class InlineText(QObject):
     def commit(self) -> None:
         if self.item is None:
             return
-        text = self.item.toPlainText().replace("\u2029", "\n")
-        runs = self.item_runs()
+        if self._reflow:
+            # canh đều: mỗi đoạn được ngắt dòng theo số đo font thật trong PDF, vừa bề rộng đoạn gốc
+            wst = self.bar.style()
+            width = self.block.bbox.width if self.block is not None else 400.0
+            runs = []
+            for para in self.item_runs():
+                if not "".join(t for t, _s in para).strip():
+                    runs.append([("", None)])
+                else:
+                    runs.extend(te.wrap_runs(para, width, wst))
+            text = "\n".join("".join(t for t, _s in ln) for ln in runs)
+        else:
+            text = self.item.toPlainText().replace("\u2029", "\n")
+            runs = self.item_runs()
         st = self.bar.style()
         st.script = None                    # chỉ số dưới/trên nằm trong từng mẩu (runs)
         align = self.bar.align()

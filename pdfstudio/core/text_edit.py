@@ -489,6 +489,39 @@ def _write_justified(page: fitz.Page, origin: fitz.Point, words: list[str], widt
                                color=st.color, width=lw)
 
 
+def wrap_runs(runs: list[Run], width: float, st: TextStyle) -> list[list[Run]]:
+    """Ngắt một đoạn (các mẩu chữ, có thể có chỉ số dưới/trên) thành các dòng vừa bề rộng
+    `width` (pt) theo đúng số đo của font sẽ ghi vào PDF – dùng cho canh đều."""
+    words: list[list[Run]] = []
+    cur: list[Run] = []
+    for txt, sc in runs:
+        for k, part in enumerate(txt.split(" ")):
+            if k and cur:
+                words.append(cur)
+                cur = []
+            if part:
+                cur.append((part, sc))
+    if cur:
+        words.append(cur)
+    space = _text_width(" ", st.size, st.bold, st.italic, st.family)
+    lines: list[list[Run]] = []
+    line: list[Run] = []
+    used = 0.0
+    for w in words:
+        ww = _runs_width(w, st)
+        if line and used + space + ww > width:
+            lines.append(line)
+            line, used = [], 0.0
+        if line:
+            line.append((" ", None))
+            used += space
+        line.extend(w)
+        used += ww
+    if line:
+        lines.append(line)
+    return [_norm_runs(ln) or [("", None)] for ln in lines] or [[("", None)]]
+
+
 def _has_script(runs: list[Run] | None) -> bool:
     return bool(runs) and any(sc for _t, sc in runs)
 
