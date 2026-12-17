@@ -35,4 +35,9 @@ def _no_modal_dialogs(monkeypatch):
         raise RuntimeError(f"Kiểm thử mở hộp thoại QMessageBox (sẽ treo): {text}")
     for name in ("question", "information", "warning", "critical"):
         monkeypatch.setattr(QMessageBox, name, staticmethod(boom))
+    try:   # nút X khi đang mở nhiều tệp: mặc định "đóng toàn bộ" (bài kiểm thử nào cần thì tự đổi)
+        from pdfstudio.ui.main_window import MainWindow
+        monkeypatch.setattr(MainWindow, "_ask_close_which", lambda self: "all")
+    except ImportError:
+        pass
     yield

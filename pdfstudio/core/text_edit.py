@@ -504,6 +504,8 @@ def wrap_runs(runs: list[Run], width: float, st: TextStyle) -> list[list[Run]]:
     if cur:
         words.append(cur)
     space = _text_width(" ", st.size, st.bold, st.italic, st.family)
+    # bề rộng đoạn đo từ khung chữ trong PDF hơi khác bề rộng tính theo font → chừa sai số nhỏ
+    width = width * 1.02 + st.size * 0.3
     lines: list[list[Run]] = []
     line: list[Run] = []
     used = 0.0

@@ -36,6 +36,8 @@ ICONS: dict[str, str] = {
                  '<path d="M7 12h10 M9 10l-2 2 2 2 M15 10l2 2-2 2"/>',
     "fit_page": '<rect x="5" y="3" width="14" height="18" rx="2"/>'
                 '<path d="M12 7v10 M10 9l2-2 2 2 M10 15l2 2 2-2"/>',
+    "select_page": f'<path d="M5 3l12 6.5-5.2 1.3L9.6 16z" fill="{BLUE}" fill-opacity=".15"/>'
+                   f'<rect x="12.5" y="13.5" width="7" height="8" rx="1" stroke="{BLUE}"/>',
     "hand": '<path d="M12 3v18 M3 12h18 M9 6l3-3 3 3 M9 18l3 3 3-3 M6 9l-3 3 3 3 M18 9l3 3-3 3"/>',
     "highlight": f'<path d="M3 19.5h18" stroke="{YELLOW}" stroke-width="3"/>'
                  '<path d="M14 4l5 5-7.5 7.5H7v-4.5z M12.5 5.5l5 5"/>',
@@ -140,6 +142,8 @@ ICONS: dict[str, str] = {
               '<path d="M8.5 17h5"/>',
     "redact_find": f'<path d="M14 21H6V3h9l4 4v3 M15 3v4h4"/><rect x="8.5" y="10.5" width="6" height="2.6" fill="{INK}"/>'
                    f'<circle cx="17" cy="16.5" r="2.8" stroke="{BLUE}"/><path d="M19 18.5l2.5 2.5" stroke="{BLUE}"/>',
+    "redact_clear": f'<path d="{_PAGE}"/><rect x="8.5" y="10.5" width="8" height="3" fill="{INK}" fill-opacity=".35"/>'
+                    f'<path d="M15.5 15.5l5 5M20.5 15.5l-5 5" stroke="{RED}"/>',
     "redact_apply": f'<path d="{_PAGE}"/><rect x="8.5" y="10.5" width="8" height="3" fill="{INK}"/>'
                     f'<path d="M9 17l2 2 4-4" stroke="{GREEN}"/>',
     "scrub": '<path d="M14.5 3.5l6 6 M17.5 6.5L11 13"/>'

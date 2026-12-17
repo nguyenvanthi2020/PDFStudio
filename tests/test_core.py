@@ -210,3 +210,18 @@ def test_manual_bundled():
         assert doc.page_count >= 20
         assert sum(1 for lvl, *_ in toc if lvl == 1) >= 15      # đủ 15 mục chính
         assert any("Bảo mật" in t for _l, t, _p in toc)
+
+
+def test_move_pages_group(tmp_path):
+    path = _make_pdf(tmp_path / "m.pdf", [[f"Trang {i}"] for i in range(1, 7)])
+    d = PdfDocument()
+    d.open(path)
+    first = lambda: [_txt(d.page(i)).split()[1] for i in range(d.page_count)]  # noqa: E731
+    assert d.move_pages([1, 2], 5) == [3, 4]          # chèn trước trang 6 (chỉ số 5)
+    assert first() == ["1", "4", "5", "2", "3", "6"]
+    d.undo()
+    assert first() == ["1", "2", "3", "4", "5", "6"]
+    assert d.move_pages([4, 5], 0) == [0, 1]
+    assert first() == ["5", "6", "1", "2", "3", "4"]
+    assert d.move_pages([0], 1) == [0]                # không đổi gì
+    d.close()

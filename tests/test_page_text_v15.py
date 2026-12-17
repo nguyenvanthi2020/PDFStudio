@@ -293,7 +293,9 @@ def test_wrap_runs_fits_width(fake_fonts):
              "bần trang, góp phần chắn sóng bảo vệ đê biển và lưu giữ các-bon", None)]
     lines = te.wrap_runs(para, 200, st)
     assert len(lines) >= 3
-    assert all(te._runs_width(ln, st) <= 200 + 0.01 for ln in lines)
+    assert all(te._runs_width(ln, st) <= 200 * 1.02 + 11 * 0.3 + 0.01 for ln in lines)
+    one = [("Ghi khi lưu", None)]                      # vừa đúng bề rộng của chính nó → một dòng
+    assert te.wrap_runs(one, te._runs_width(one, st), st) == [one]
     assert " ".join("".join(t for t, _s in ln) for ln in lines) == para[0][0]
     chem = te.wrap_runs([("Khí CO", None), ("2", "sub"), (" và H", None), ("2", "sub"), ("O", None)],
                         1000, st)

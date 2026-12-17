@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PDFSTUDIO_INPROCESS_RENDER", "1")
 os.environ.setdefault("PDFSTUDIO_NO_UPDATE_CHECK", "1")
 
+from PySide6.QtCore import QPointF  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pdfstudio.ui.main_window import MainWindow  # noqa: E402
@@ -448,4 +449,74 @@ def test_page_geometry_dialogs(app, tmp_path):
     f.font_box.hidePopup()
     assert f.font_box.family() == "Arial"
     w.pdf.modified = False
+    w.close()
+
+
+def test_close_window_asks_all_or_current(app, tmp_path, monkeypatch):
+    a, b = _pdf(tmp_path / "a.pdf", 1), _pdf(tmp_path / "b.pdf", 2)
+    w = MainWindow()
+    w.open_files([a, b])
+    assert w._open_docs() == 2
+    monkeypatch.setattr(MainWindow, "_ask_close_which", lambda self: "current")
+    assert not w.close()                               # chỉ đóng tệp đang xem, cửa sổ còn
+    assert w._open_docs() == 1 and w.pdf.page_count == 1
+    monkeypatch.setattr(MainWindow, "_ask_close_which", lambda self: "cancel")
+    w.open_file(b)
+    assert not w.close() and w._open_docs() == 2       # Huỷ: không đóng gì
+    w.quit_all()                                       # Tệp ▸ Thoát: đóng hết, không hỏi
+    assert not w.isVisible()
+
+
+def test_grid_layout_and_page_tool(app, tmp_path):
+    a = _pdf(tmp_path / "a.pdf", 6)
+    w = MainWindow()
+    w.resize(1400, 900)
+    w.show()
+    w.open_file(a)
+    app.processEvents()
+    v = w.view
+    v.set_zoom(0.25)                                   # thu nhỏ → xếp lưới nhiều trang một hàng
+    assert v.cols > 1
+    f0, f1 = v._frames[0].rect(), v._frames[1].rect()
+    assert abs(f0.top() - f1.top()) < 1 and f1.left() > f0.right()
+    w.set_tool(Tool.PAGE)
+    v.set_page_selection([0, 1], emit=True)
+    assert w.thumbs.selected_pages() == [0, 1]
+    at, _p, _q = v._drop_target(v._frames[4].rect().center() + QPointF(5, 0))
+    assert at == 5                                     # nửa phải trang 5 → chèn sau trang 5
+    w._on_pages_moved([0, 1], at)
+    texts = [w.pdf.page(i).get_text().strip() for i in range(6)]
+    assert texts == ["Trang 3", "Trang 4", "Trang 5", "Trang 1", "Trang 2", "Trang 6"]
+    assert v.page_sel == [3, 4]
+    w.undo()
+    v.set_zoom(1.25)
+    assert v.cols == 1
+    w.pdf.modified = False
+    w.close()
+
+
+def test_drop_pdf_into_view_inserts_at_gap(app, tmp_path):
+    a = _pdf(tmp_path / "a.pdf", 3)
+    b = _pdf(tmp_path / "b.pdf", 2)
+    w = MainWindow()
+    w.resize(1200, 900)
+    w.show()
+    w.open_file(a)
+    app.processEvents()
+    v = w.view
+    r0, r1 = v._frames[0].rect(), v._frames[1].rect()
+    assert v.insert_index_at(r0.center()) == 1               # trên trang 1 → ghép sau trang 1
+    gap = QPointF(r0.center().x(), (r0.bottom() + r1.top()) / 2)
+    assert v.insert_index_at(gap) == 1                       # khe giữa trang 1 và 2
+    above = QPointF(r0.center().x(), r0.top() - 5)
+    assert v.insert_index_at(above) == 0                     # phía trên trang đầu
+    w._on_pdfs_dropped([b], 1)
+    texts = [w.pdf.page(i).get_text().strip() for i in range(w.pdf.page_count)]
+    assert texts == ["Trang 1", "Trang 1", "Trang 2", "Trang 2", "Trang 3"]
+    w.undo()
+    assert w.pdf.page_count == 3
+    w._open_dropped_in_tabs([b])                             # thả vào khung Trang → thẻ mới
+    assert w.tabs.count() == 2 and w.pdf.page_count == 2
+    for i in range(w.tabs.count()):
+        w.tabs.widget(i).pdf.modified = False
     w.close()

@@ -290,7 +290,7 @@ class MainWindow(QMainWindow):
                                "trong PDF Studio")
         self.a_default_app = A("Đặt làm ứng dụng mặc định cho PDF…",
                                lambda: DefaultAppDialog(self).exec(), ico="settings_app")
-        self.a_quit = A("Thoát", self.close, QKeySequence.Quit)
+        self.a_quit = A("Thoát", self.quit_all, QKeySequence.Quit)
         self.a_to_pdf = A("Tạo PDF từ tệp khác (Word, Excel, PowerPoint, ảnh…)…",
                           lambda: self.create_pdf_from_files(), "Ctrl+Shift+N", ico="to_pdf")
         self.a_reopen = A("Mở lại thẻ vừa đóng", self.reopen_closed, "Ctrl+Shift+T", ico="reopen")
@@ -353,7 +353,7 @@ class MainWindow(QMainWindow):
         self.a_watermark = A("Đóng dấu bản quyền (watermark)…", self.watermark, ico="watermark")
         self.a_redact_find = A("Tìm và đánh dấu thông tin cần che…", self.redact_find, ico="redact_find")
         self.a_redact_apply = A("Áp dụng che vĩnh viễn…", self.redact_apply, ico="redact_apply")
-        self.a_redact_clear = A("Bỏ mọi đánh dấu che", self.redact_clear)
+        self.a_redact_clear = A("Bỏ mọi đánh dấu che", self.redact_clear, ico="redact_clear")
         self.a_scrub = A("Xoá thông tin ẩn…", self.scrub, ico="scrub")
         self.a_secinfo = A("Thông tin bảo mật…", self.security_info, ico="shield_info")
 
@@ -372,6 +372,9 @@ class MainWindow(QMainWindow):
         self.tool_group = QActionGroup(self)
         self.tool_actions: dict[Tool, QAction] = {}
         for tool, text, key, ico, tip in (
+            (Tool.PAGE, "Chọn trang", "P", "select_page",
+             "Chọn trang: bấm để chọn (Ctrl/Shift để chọn nhiều, Ctrl+A tất cả), kéo thả để đổi "
+             "thứ tự trang"),
             (Tool.HAND, "Cuộn / di chuyển", "H", "hand", None),
             (Tool.SELECT, "Chọn chữ", "V", "select_text",
              "Chọn chữ: kéo chuột bôi đen rồi Ctrl+C để sao chép (Ctrl+A: cả trang)"),
@@ -462,7 +465,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Chú thích")
         for t, a in self.tool_actions.items():
             if t not in (Tool.SIGNATURE, Tool.SIG_DELETE, Tool.DIGITAL_SIGN, Tool.REDACT,
-                         Tool.CROP, Tool.SELECT):
+                         Tool.CROP, Tool.SELECT, Tool.PAGE):
                 m.addAction(a)
         self.sig_menu = self._build_signature_menu()
         mb.addMenu(self.sig_menu)
@@ -571,20 +574,40 @@ class MainWindow(QMainWindow):
         tools.setObjectName("tools")
         tools.setIconSize(QSize(22, 22))
         self.addToolBar(tools)
-        for t, a in self.tool_actions.items():
-            if t not in (Tool.SIGNATURE, Tool.DIGITAL_SIGN, Tool.CROP):
-                tools.addAction(a)
-            if t == Tool.ERASE:
+        T = self.tool_actions
+        groups = (
+            # Chọn trang / cuộn / chọn chữ
+            (T[Tool.PAGE], T[Tool.HAND], T[Tool.SELECT]),
+            # Sửa: sửa chữ, thêm chữ, font
+            (T[Tool.EDIT_TEXT], T[Tool.TEXT], self.a_default_font),
+            # Chú thích
+            (T[Tool.HIGHLIGHT], T[Tool.UNDERLINE], T[Tool.STRIKE], T[Tool.NOTE], T[Tool.RECT],
+             T[Tool.INK], T[Tool.ERASE]),
+            # Trang
+            (self.a_rot_l, self.a_rot_r, self.a_deskew, T[Tool.CROP], self.a_blank,
+             self.a_del_page),
+            # Tệp: gộp, tách, chèn
+            (self.a_merge, self.a_split, self.a_insert_pdf),
+            # Chữ ký
+            (T[Tool.SIG_DELETE],),
+            # Bảo mật
+            (self.a_encrypt, self.a_decrypt, self.a_watermark, T[Tool.REDACT],
+             self.a_redact_find, self.a_redact_apply, self.a_redact_clear, self.a_scrub,
+             self.a_secinfo),
+        )
+        for i, grp in enumerate(groups):
+            if i:
                 tools.addSeparator()
-        tools.addSeparator()
-        for a in (self.a_rot_l, self.a_rot_r, self.a_deskew, self.tool_actions[Tool.CROP],
-                  self.a_blank, self.a_del_page):
-            tools.addAction(a)
+            for a in grp:
+                tools.addAction(a)
 
     def _wire(self) -> None:
         self.tool_group.triggered.connect(self._on_tool_chosen)
         self.thumbs.pageActivated.connect(lambda p: self.view.go_to_page(p))
         self.thumbs.pageMoved.connect(self._on_page_moved)
+        self.thumbs.pagesMoved.connect(self._on_pages_moved)
+        self.thumbs.filesDropped.connect(self._open_dropped_in_tabs)
+        self.thumbs.itemSelectionChanged.connect(self._thumbs_selection_changed)
 
     # ================================================================== thẻ
     @property
@@ -604,6 +627,10 @@ class MainWindow(QMainWindow):
         v = tab.view
         v.rectDrawn.connect(self._on_rect)
         v.pointClicked.connect(self._on_click)
+        v.pageSelectionChanged.connect(
+            lambda pages, t=tab: self.thumbs.select_pages(pages) if t is self.tab else None)
+        v.pagesMoveRequested.connect(self._on_pages_moved)
+        v.pdfsDropped.connect(self._on_pdfs_dropped)
         from .inline_text import InlineText
         v.inline = InlineText(v, _InlineHost(self, tab))
         v.inkDrawn.connect(self._on_ink)
@@ -945,6 +972,7 @@ class MainWindow(QMainWindow):
             (P(fitz.PDF_PERM_PRINT), [self.a_print, self.a_preview]),
             (assemble, [self.a_rot_l, self.a_rot_r, self.a_del_page, self.a_blank, self.a_dup,
                         self.a_insert_pdf]),
+            (assemble, [self.tool_actions[Tool.PAGE]]),
             (modify and assemble, [self.a_deskew, self.a_autocrop, self.a_uncrop, self.a_page_size,
                                    self.tool_actions[Tool.CROP]]),
             (copy, [self.a_word, self.a_excel, self.a_images, self.a_text, self.a_pptx, self.a_extract,
@@ -1326,7 +1354,45 @@ class MainWindow(QMainWindow):
     def close_document(self) -> None:
         self.close_tab(self.tabs.currentIndex())
 
+    def quit_all(self) -> None:
+        """Tệp ▸ Thoát: đóng mọi tài liệu (không hỏi chọn đóng một tệp)."""
+        self._close_all = True
+        try:
+            self.close()
+        finally:
+            self._close_all = False
+
+    def _open_docs(self) -> int:
+        return sum(1 for i in range(self.tabs.count()) if self.tabs.widget(i).pdf.is_open)
+
+    def _ask_close_which(self) -> str:
+        """Nút X của cửa sổ khi đang mở nhiều tệp: 'all' | 'current' | 'cancel'."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Đóng PDF Studio")
+        name = self.tab.title().rstrip(" •")
+        box.setText(f"Đang mở {self._open_docs()} tài liệu. Bạn muốn đóng:")
+        b_all = box.addButton("Đóng toàn bộ các tệp", QMessageBox.AcceptRole)
+        short = name if len(name) <= 30 else name[:28].rstrip(" _-.") + "…"
+        b_cur = box.addButton(f"Chỉ đóng tệp hiện thời ({short})", QMessageBox.ActionRole)
+        b_cur.setToolTip(name)                 # tên đầy đủ khi rê chuột
+        box.addButton("Huỷ", QMessageBox.RejectRole)
+        box.setDefaultButton(b_cur)
+        box.exec()
+        clicked = box.clickedButton()
+        return "all" if clicked is b_all else "current" if clicked is b_cur else "cancel"
+
     def closeEvent(self, e) -> None:
+        if (self._pending_update is None and not getattr(self, "_close_all", False)
+                and self._open_docs() > 1):
+            choice = self._ask_close_which()
+            if choice == "cancel":
+                e.ignore()
+                return
+            if choice == "current":
+                e.ignore()
+                self.close_tab(self.tabs.currentIndex())
+                return
         for i in range(self.tabs.count()):
             self.tabs.setCurrentIndex(i)
             if not self._maybe_save():
@@ -1598,6 +1664,61 @@ class MainWindow(QMainWindow):
     def duplicate_page(self) -> None:
         self.pdf.duplicate_page(self.view.current_page())
         self._after_structure_change()
+
+    def _open_dropped_in_tabs(self, paths: list) -> None:
+        """Thả tệp vào khung Trang: PDF mở ở thẻ mới; Word, Excel, ảnh… → hộp thoại tạo PDF."""
+        pdfs = [p for p in paths if p.lower().endswith(".pdf")]
+        others = [p for p in paths if not p.lower().endswith(".pdf") and tp.classify(p)]
+        if pdfs:
+            self.open_files(pdfs)
+        if others:
+            self.create_pdf_from_files(others)
+
+    def _on_pdfs_dropped(self, paths: list, index: int) -> None:
+        """Thả tệp PDF vào khung xem: ghép vào tài liệu đang mở tại chỗ thả (giữa hai trang,
+        hoặc sau trang dưới con trỏ)."""
+        if not (self.pdf.permitted(fitz.PDF_PERM_ASSEMBLE) or self.pdf.permitted(fitz.PDF_PERM_MODIFY)):
+            self.open_files(paths)               # tài liệu bị giới hạn quyền → mở thẻ mới
+            return
+        self._commit_text()
+        at, added, failed = index, 0, []
+        for p in paths:
+            try:
+                n = self.pdf.insert_pdf(p, at=at - 1)
+            except Exception as e:  # noqa: BLE001 – tệp hỏng, có mật khẩu…
+                self.pdf.discard_checkpoint()
+                failed.append(f"{Path(p).name}: {e}")
+                continue
+            at += n
+            added += n
+        if added:
+            self._after_structure_change()
+            self.view.go_to_page(index)
+            self.statusBar().showMessage(
+                f"Đã ghép {added} trang vào tài liệu: trang {index + 1}–{index + added} "
+                "(Ctrl+Z để hoàn tác)", 6000)
+        if failed:
+            self._error("Không ghép được:\n" + "\n".join(failed))
+
+    def _thumbs_selection_changed(self) -> None:
+        """Chọn trang ở khung Trang → tô chọn cùng các trang đó ở khung xem (công cụ Chọn trang)."""
+        if self.view.tool == Tool.PAGE:
+            self.view.set_page_selection(self.thumbs.selected_pages())
+
+    def _on_pages_moved(self, pages: list, target: int) -> None:
+        """Kéo thả một hoặc nhiều trang (ở khung xem hoặc khung Trang) tới chỗ chèn `target`."""
+        if not self.pdf.permitted(fitz.PDF_PERM_ASSEMBLE) and not self.pdf.permitted(
+                fitz.PDF_PERM_MODIFY):
+            self._after_structure_change()
+            return
+        new = self.pdf.move_pages(list(pages), int(target))
+        self._after_structure_change()
+        if new:
+            if self.view.tool == Tool.PAGE:
+                self.view.set_page_selection(new)
+            self.thumbs.select_pages(new)
+            self.statusBar().showMessage(
+                f"Đã chuyển {len(new)} trang tới vị trí {new[0] + 1} (Ctrl+Z để hoàn tác)", 4000)
 
     def _on_page_moved(self, src: int, dst: int) -> None:
         self.pdf.move_page(src, dst)

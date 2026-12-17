@@ -10,7 +10,7 @@
 | File nặng | Vẽ trang ở tiến trình riêng nên cửa sổ không bao giờ treo; trang khổ lớn hiện ngay ảnh xem trước rồi vẽ nét theo từng ô ở vùng đang nhìn; hình thu nhỏ chỉ vẽ trang đang thấy; tìm kiếm tài liệu dài có nút Huỷ; giới hạn bộ nhớ hoàn tác và bộ nhớ in |
 | Lớp (OCG) | Bảng *Lớp* liệt kê các lớp nội dung của bản đồ PDF (ArcGIS, QGIS, MapInfo, AutoCAD…) theo đúng nhóm lồng nhau; bật/tắt từng lớp hoặc tất cả; không bị coi là chỉnh sửa tài liệu |
 | Đọc | Đọc kiểu lật trang như quyển sách (F5: hai trang có gáy hoặc một trang, hiệu ứng lật, toàn màn hình); khung *Mục lục* điều hướng theo dấu trang (tô mục đang đọc, tìm không dấu; tài liệu chưa có mục lục thì *Dò tiêu đề* rồi *Lưu thành dấu trang*); cuộn liên tục, phóng to/thu nhỏ (Ctrl + lăn chuột, hoặc gõ tỉ lệ % tuỳ ý trên thanh công cụ / thanh trạng thái), vừa chiều rộng/vừa trang, hình thu nhỏ, tìm kiếm, mở file có mật khẩu, kéo thả file vào cửa sổ |
-| Quản lý trang | Xoay, xoá, chèn trang trắng, nhân đôi, kéo thả sắp xếp, trích trang, chèn PDF khác, gộp nhiều file (giữ mục lục), tách theo nhóm hoặc theo số trang; **căn thẳng trang scan bị nghiêng** (tự nhận góc từng trang hoặc chỉnh tay có lưới canh, giữ chữ và nét vector); **xén trang** bằng kéo khung, **tự xén lề trắng / viền đen**, bỏ xén; **đổi khổ giấy** (A3/A4/A5/B5/Letter/Legal, đứng/ngang, co giãn vừa khổ) |
+| Quản lý trang | Xoay, xoá, chèn trang trắng, nhân đôi, kéo thả sắp xếp, trích trang, chèn PDF khác, gộp nhiều file (giữ mục lục), tách theo nhóm hoặc theo số trang; **công cụ Chọn trang** (P): chọn nhiều trang ngay trên khung xem, kéo thả để đổi thứ tự (cả nhóm trang); thu nhỏ thì trang tự **xếp lưới**; **kéo thả tệp PDF khác vào khung xem để ghép** đúng chỗ thả (giữa hai trang, hoặc sau trang dưới con trỏ), thả vào khung Trang thì mở ở thẻ mới; **căn thẳng trang scan bị nghiêng** (tự nhận góc từng trang hoặc chỉnh tay có lưới canh, giữ chữ và nét vector); **xén trang** bằng kéo khung, **tự xén lề trắng / viền đen**, bỏ xén; **đổi khổ giấy** (A3/A4/A5/B5/Letter/Legal, đứng/ngang, co giãn vừa khổ) |
 | Chú thích | Tô sáng, gạch chân, gạch ngang (bám theo chữ), ghi chú, khung chữ nhật, vẽ tay, chèn chữ tiếng Việt, xoá chú thích |
 | Chữ ký | Thư viện chữ ký: vẽ tay, nhập từ ảnh chụp/scan (tự xoá nền) hoặc gõ tên; chèn bằng một cú bấm hoặc kéo khung; xoá chữ ký đã chèn; đổi tên, xoá chữ ký trong thư viện |
 | Chữ ký số | Ký số chuẩn PAdES bằng file chứng thư (.pfx/.p12) hoặc USB token (PKCS#11); chữ ký hiển thị (ảnh chữ ký + tên, ngày giờ, lý do) hoặc ẩn; dấu thời gian TSA; ký nhiều người nối tiếp; kiểm tra chữ ký số trong file |
@@ -57,7 +57,7 @@ Không nằm trong bộ cài. Người dùng mở *Công cụ ▸ Gói OCR-AI…
 
 1. Cài [Inno Setup 6](https://jrsoftware.org/isdl.php).
 2. Trong PowerShell (venv đã kích hoạt): `.\build_installer.bat`
-3. Kết quả: `dist_installer\PDFStudio_Setup_1.5.0.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
+3. Kết quả: `dist_installer\PDFStudio_Setup_1.5.1.exe` – cài vào Program Files (hoặc riêng người dùng, không cần quyền quản trị), tạo lối tắt Start Menu/Desktop, đăng ký PDF Studio để mở file PDF, có trình gỡ cài đặt.
 
 Sau khi cài: *Tệp ▸ Đặt làm ứng dụng mặc định cho PDF…* (hoặc tuỳ chọn cuối bộ cài) mở trang Settings của Windows để chọn PDF Studio làm mặc định. Windows không cho phần mềm tự đặt mình làm mặc định – bước chọn cuối do người dùng bấm.
 

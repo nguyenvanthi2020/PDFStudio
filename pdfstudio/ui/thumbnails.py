@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Callable
 
 import pymupdf as fitz  # PyMuPDF
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem
 
@@ -20,6 +20,8 @@ THUMB_W = 130
 class ThumbnailPanel(QListWidget):
     pageActivated = Signal(int)
     pageMoved = Signal(int, int)        # từ, tới (chỉ số sau khi di chuyển)
+    pagesMoved = Signal(list, int)      # nhiều trang liền nhau, chỗ chèn (theo thứ tự cũ)
+    filesDropped = Signal(list)         # tệp kéo từ ngoài vào khung Trang → mở ở thẻ mới
 
     def __init__(self, doc_provider: Callable[[], fitz.Document | None], parent=None,
                  client_provider: Callable[[], object] | None = None) -> None:
@@ -169,6 +171,48 @@ class ThumbnailPanel(QListWidget):
             self.blockSignals(False)
             self.scrollToItem(self.item(index))
 
+    # ---------------------------------------------- kéo tệp từ ngoài vào: mở ở thẻ mới
+    @staticmethod
+    def _external_files(e) -> list[str]:
+        md = e.mimeData()
+        if e.source() is not None or not md.hasUrls():
+            return []
+        return [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+
+    def dragEnterEvent(self, e) -> None:
+        if self._external_files(e):
+            e.acceptProposedAction()
+        else:
+            super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e) -> None:
+        if self._external_files(e):
+            e.acceptProposedAction()
+        else:
+            super().dragMoveEvent(e)
+
+    def dropEvent(self, e) -> None:
+        files = self._external_files(e)
+        if files:
+            e.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self.filesDropped.emit(files))
+        else:
+            super().dropEvent(e)
+
+    def select_pages(self, pages: list[int]) -> None:
+        """Chọn các trang (đồng bộ với công cụ Chọn trang ở khung xem), không phát tín hiệu."""
+        self.blockSignals(True)
+        try:
+            self.clearSelection()
+            for p in pages:
+                if 0 <= p < self.count():
+                    self.item(p).setSelected(True)
+            if pages and 0 <= pages[0] < self.count():
+                self.setCurrentRow(pages[0], QItemSelectionModel.NoUpdate)
+                self.scrollToItem(self.item(pages[0]))
+        finally:
+            self.blockSignals(False)
+
     def selected_pages(self) -> list[int]:
         rows = sorted(self.row(it) for it in self.selectedItems())
         return rows or ([self.currentRow()] if self.currentRow() >= 0 else [])
@@ -177,8 +221,9 @@ class ThumbnailPanel(QListWidget):
         if self._suppress:
             return
         if end != start:
-            # Chỉ hỗ trợ kéo từng trang; kéo nhiều trang → khôi phục danh sách
-            QTimer.singleShot(0, self.rebuild)
+            # kéo nhiều trang liền nhau → cửa sổ chính chuyển cả nhóm
+            pages = list(range(start, end + 1))
+            QTimer.singleShot(0, lambda: self.pagesMoved.emit(pages, dest_row))
             return
         final = dest_row if dest_row < start else dest_row - 1
         if final != start:

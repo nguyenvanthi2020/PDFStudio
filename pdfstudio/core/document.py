@@ -327,6 +327,22 @@ class PdfDocument:
         else:
             self.doc.move_page(src, dst)
 
+    def move_pages(self, pages: list[int], target: int) -> list[int]:
+        """Chuyển các trang `pages` (giữ thứ tự) tới chỗ chèn `target` (0…số trang, tính theo
+        thứ tự cũ: chèn trước trang `target`). Trả về vị trí mới của các trang đã chuyển."""
+        n = self.page_count
+        sel = sorted({p for p in pages if 0 <= p < n})
+        if not sel:
+            return []
+        rest = [p for p in range(n) if p not in sel]
+        at = sum(1 for p in rest if p < target)          # chỗ chèn trong danh sách còn lại
+        order = rest[:at] + sel + rest[at:]
+        if order == list(range(n)):
+            return sel
+        self.checkpoint()
+        self.doc.select(order)
+        return list(range(at, at + len(sel)))
+
     def insert_blank_page(self, after: int) -> int:
         self.checkpoint()
         w, h = self.page_size(after) if self.page_count else fitz.paper_size("a4")

@@ -19,7 +19,7 @@ import pymupdf as fitz  # PyMuPDF
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QImage, QPainter, QPainterPath, QPen,
                            QPixmap)
-from PySide6.QtWidgets import (QGraphicsPathItem,
+from PySide6.QtWidgets import (QGraphicsLineItem, QGraphicsPathItem,
                                QGraphicsPixmapItem, QGraphicsRectItem,
                                QGraphicsScene, QGraphicsView)
 
@@ -34,6 +34,7 @@ BASE_CACHE_MB = 160              # bộ nhớ đệm ảnh xem trước (hiện 
 
 
 class Tool(Enum):
+    PAGE = "page"            # chọn trang, kéo để đổi thứ tự trang
     HAND = "hand"
     SELECT = "select"
     HIGHLIGHT = "highlight"
@@ -58,6 +59,12 @@ STAMP_TOOLS = {Tool.SIGNATURE, Tool.DIGITAL_SIGN}
 CLICK_TOOLS = {Tool.NOTE, Tool.ERASE, Tool.SIG_DELETE}
 TEXT_TOOLS = {Tool.SELECT, Tool.EDIT_TEXT}   # bôi đen chữ bằng kéo chuột
 DRAG_PX = 4          # kéo chuột quá chừng này (điểm ảnh) mới tính là bôi đen
+
+
+def _rect_dist(r: QRectF, p: QPointF) -> float:
+    dx = max(r.left() - p.x(), 0.0, p.x() - r.right())
+    dy = max(r.top() - p.y(), 0.0, p.y() - r.bottom())
+    return dx + dy
 
 
 def pixmap_to_qimage(pix: fitz.Pixmap) -> QImage:
@@ -99,6 +106,9 @@ class PdfView(QGraphicsView):
     pointClicked = Signal(int, object)       # trang, fitz.Point (chưa xoay)
     inkDrawn = Signal(int, object)           # trang, list[list[(x, y)]]
     currentPageChanged = Signal(int)
+    pageSelectionChanged = Signal(list)      # các trang đang chọn bằng công cụ Chọn trang
+    pagesMoveRequested = Signal(list, int)   # trang cần chuyển, chỗ chèn (trước trang …)
+    pdfsDropped = Signal(list, int)          # tệp PDF kéo thả vào trang: đường dẫn, chỗ chèn
     zoomChanged = Signal(float)
     toolCancelled = Signal()                 # Esc → quay về công cụ cuộn
     renderBusy = Signal(bool)                # đang chờ tiến trình vẽ (trang nặng) quá 0,6 giây
@@ -143,6 +153,15 @@ class PdfView(QGraphicsView):
         self._ink_page: int | None = None
 
         self.inline = None                       # InlineText (sửa chữ tại chỗ) – do cửa sổ chính gắn
+        self.cols = 1                            # số trang mỗi hàng (thu nhỏ → xếp lưới)
+        self.page_sel: list[int] = []            # trang đang chọn (công cụ Chọn trang)
+        self._sel_anchor = 0
+        self._sel_items: list[QGraphicsRectItem] = []
+        self._pg_press: tuple[int, QPointF] | None = None
+        self._pg_drag = False
+        self._drop_line: QGraphicsLineItem | None = None
+        self._drop_at: int | None = None
+        self.setAcceptDrops(True)
         self._txt_press: tuple[int, QPointF] | None = None
         self._txt_drag = False
         self._to_scene = False
@@ -198,12 +217,17 @@ class PdfView(QGraphicsView):
                 self.inline.clear_selection()
         if tool not in STAMP_TOOLS:
             self._hide_stamp()
+        if tool != Tool.PAGE and self.page_sel:
+            self.set_page_selection([])          # khung chọn trang chỉ hiện với công cụ Chọn trang
         self.tool = tool
         if tool == Tool.HAND:
             self.setDragMode(QGraphicsView.ScrollHandDrag)
             self.viewport().setCursor(Qt.OpenHandCursor)
         else:
             self.setDragMode(QGraphicsView.NoDrag)
+            if tool == Tool.PAGE:
+                self.viewport().setCursor(Qt.ArrowCursor)
+                return
             cursor = Qt.IBeamCursor if tool in (Tool.EDIT_TEXT, Tool.SELECT, Tool.HIGHLIGHT,
                                                 Tool.UNDERLINE, Tool.STRIKE) else Qt.CrossCursor
             self.viewport().setCursor(cursor)
@@ -236,20 +260,39 @@ class PdfView(QGraphicsView):
         if doc is None:
             self._scene.setSceneRect(QRectF())
             return
+        sizes = [(doc[i].rect.width * self.zoom, doc[i].rect.height * self.zoom)
+                 for i in range(doc.page_count)]
+        self.cols = self._grid_cols(sizes)
         y = PAGE_GAP
         max_w = 0.0
-        for i in range(doc.page_count):
-            r = doc[i].rect
-            w, h = r.width * self.zoom, r.height * self.zoom
-            frame = _PageFrame(i, QRectF(-w / 2, y, w, h))
-            self._scene.addItem(frame)
-            self._frames.append(frame)
-            y += h + PAGE_GAP
-            max_w = max(max_w, w)
+        for start in range(0, len(sizes), self.cols):
+            row = sizes[start:start + self.cols]
+            row_w = sum(w for w, _h in row) + PAGE_GAP * (len(row) - 1)
+            row_h = max(h for _w, h in row)
+            x = -row_w / 2
+            for k, (w, h) in enumerate(row):
+                frame = _PageFrame(start + k, QRectF(x, y, w, h))
+                self._scene.addItem(frame)
+                self._frames.append(frame)
+                x += w + PAGE_GAP
+            y += row_h + PAGE_GAP
+            max_w = max(max_w, row_w)
         self._scene.setSceneRect(QRectF(-max_w / 2 - PAGE_GAP, 0, max_w + 2 * PAGE_GAP, y))
+        self._sel_items = []
+        self._drop_line = None
+        self.page_sel = [p for p in self.page_sel if p < len(self._frames)]
+        self._draw_page_sel()
         if keep_position and self._frames:
             self.go_to_page(min(page, len(self._frames) - 1))
         self._render_timer.start()
+
+    def _grid_cols(self, sizes) -> int:
+        """Thu nhỏ đủ để vừa nhiều trang trên một hàng → xếp lưới."""
+        if not sizes:
+            return 1
+        avail = self.viewport().width() - 2 * PAGE_GAP - 4
+        w = max(sw for sw, _h in sizes)
+        return max(1, int((avail + PAGE_GAP) // (w + PAGE_GAP)))
 
     def refresh_page(self, index: int) -> None:
         """Nội dung trang `index` vừa đổi (chú thích, sửa chữ, chữ ký…) → vẽ lại ngay."""
@@ -454,6 +497,11 @@ class PdfView(QGraphicsView):
         if not self._frames:
             return 0
         center = self.mapToScene(self.viewport().rect().center())
+        if self.cols > 1:
+            row = [f for f in self._frames
+                   if f.rect().top() - PAGE_GAP / 2 <= center.y() <= f.rect().bottom() + PAGE_GAP / 2]
+            if row:
+                return min(row, key=lambda f: abs(f.rect().center().x() - center.x())).index
         for f in self._frames:
             r = f.rect()
             if center.y() <= r.bottom() + PAGE_GAP / 2:
@@ -569,7 +617,185 @@ class PdfView(QGraphicsView):
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
+        doc = self._doc()
+        if doc is not None and self._frames:
+            sizes = [(f.rect().width(), f.rect().height()) for f in self._frames]
+            if self._grid_cols(sizes) != self.cols:      # đổi số trang mỗi hàng → xếp lại
+                self.reload(keep_position=True, structural=False)
+                return
         self._render_timer.start()
+
+    # ------------------------------------------------------------ chọn & sắp xếp trang
+    def _draw_page_sel(self) -> None:
+        for it in self._sel_items:
+            if it.scene() is self._scene:
+                self._scene.removeItem(it)
+        self._sel_items = []
+        for p in self.page_sel:
+            if 0 <= p < len(self._frames):
+                it = QGraphicsRectItem(self._frames[p].rect().adjusted(-4, -4, 4, 4))
+                it.setPen(QPen(QColor(37, 99, 235), 3))
+                it.setBrush(QColor(37, 99, 235, 28))
+                it.setZValue(25)
+                self._scene.addItem(it)
+                self._sel_items.append(it)
+
+    def set_page_selection(self, pages: list[int], emit: bool = False) -> None:
+        self.page_sel = sorted({p for p in pages if 0 <= p < len(self._frames)})
+        self._draw_page_sel()
+        if emit:
+            self.pageSelectionChanged.emit(list(self.page_sel))
+
+    def _drop_target(self, sp: QPointF) -> tuple[int, QPointF, QPointF] | None:
+        """Chỗ chèn khi thả trang tại sp: (chèn trước trang i, hai đầu vạch báo chỗ chèn)."""
+        if not self._frames:
+            return None
+        f = self._frame_at(sp) or min(
+            self._frames, key=lambda fr: (fr.rect().center() - sp).manhattanLength())
+        r = f.rect()
+        if self.cols > 1:
+            after = sp.x() > r.center().x()
+            x = (r.right() if after else r.left()) + (PAGE_GAP / 2 if after else -PAGE_GAP / 2)
+            return f.index + after, QPointF(x, r.top()), QPointF(x, r.bottom())
+        after = sp.y() > r.center().y()
+        y = (r.bottom() + PAGE_GAP / 2) if after else (r.top() - PAGE_GAP / 2)
+        return f.index + after, QPointF(r.left(), y), QPointF(r.right(), y)
+
+    # ------------------------------------------------------------ kéo thả tệp PDF vào trang
+    def insert_index_at(self, sp: QPointF) -> int:
+        """Chỗ ghép tệp thả tại sp: ở khe giữa hai trang → chèn vào giữa; trên một trang →
+        ghép vào sau trang đó."""
+        f = self._frame_at(sp)
+        if f is not None:
+            return f.index + 1
+        if not self._frames:
+            return 0
+        near = min(self._frames, key=lambda fr: _rect_dist(fr.rect(), sp))
+        r = near.rect()
+        if r.top() <= sp.y() <= r.bottom():           # khe ngang giữa hai trang cùng hàng
+            return near.index + (sp.x() > r.center().x())
+        return near.index + (sp.y() > r.center().y())  # khe giữa hai hàng / hai trang dọc
+
+    def _show_insert_line(self, index: int) -> None:
+        if not self._frames:
+            return
+        last = index >= len(self._frames)
+        r = self._frames[min(index, len(self._frames) - 1)].rect()
+        if self.cols > 1:
+            x = r.right() + PAGE_GAP / 2 if last else r.left() - PAGE_GAP / 2
+            a, b = QPointF(x, r.top()), QPointF(x, r.bottom())
+        else:
+            y = r.bottom() + PAGE_GAP / 2 if last else r.top() - PAGE_GAP / 2
+            a, b = QPointF(r.left(), y), QPointF(r.right(), y)
+        if self._drop_line is None:
+            self._drop_line = QGraphicsLineItem()
+            self._drop_line.setPen(QPen(QColor(22, 163, 74), 5))
+            self._drop_line.setZValue(30)
+            self._scene.addItem(self._drop_line)
+        self._drop_line.setLine(a.x(), a.y(), b.x(), b.y())
+
+    def _hide_insert_line(self) -> None:
+        if self._drop_line is not None and self._drop_line.scene() is self._scene:
+            self._scene.removeItem(self._drop_line)
+        self._drop_line = None
+
+    @staticmethod
+    def _dropped_pdfs(e) -> list[str]:
+        md = e.mimeData()
+        if not md.hasUrls():
+            return []
+        return [u.toLocalFile() for u in md.urls()
+                if u.isLocalFile() and u.toLocalFile().lower().endswith(".pdf")]
+
+    def dragEnterEvent(self, e) -> None:
+        if self._doc() is not None and self._frames and self._dropped_pdfs(e):
+            e.acceptProposedAction()
+        else:
+            e.ignore()                       # tệp khác / chưa mở tài liệu → cửa sổ chính xử lý
+
+    def dragMoveEvent(self, e) -> None:
+        if self._doc() is None or not self._dropped_pdfs(e):
+            e.ignore()
+            return
+        sp = self.mapToScene(e.position().toPoint())
+        self._show_insert_line(self.insert_index_at(sp))
+        vp = e.position()
+        if vp.y() < 30:
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - 20)
+        elif vp.y() > self.viewport().height() - 30:
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() + 20)
+        e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e) -> None:
+        self._hide_insert_line()
+        super().dragLeaveEvent(e)
+
+    def dropEvent(self, e) -> None:
+        pdfs = self._dropped_pdfs(e)
+        self._hide_insert_line()
+        if self._doc() is None or not pdfs:
+            e.ignore()
+            return
+        at = self.insert_index_at(self.mapToScene(e.position().toPoint()))
+        e.acceptProposedAction()
+        self.pdfsDropped.emit(pdfs, at)
+
+    def _page_press(self, e, sp: QPointF) -> None:
+        f = self._frame_at(sp)
+        if f is None:
+            self.set_page_selection([], emit=True)
+            return
+        mod = e.modifiers()
+        if mod & Qt.ShiftModifier:
+            a, b = sorted((self._sel_anchor, f.index))
+            self.set_page_selection(list(range(a, b + 1)), emit=True)
+        elif mod & Qt.ControlModifier:
+            sel = set(self.page_sel) ^ {f.index}
+            self._sel_anchor = f.index
+            self.set_page_selection(list(sel), emit=True)
+        else:
+            if f.index not in self.page_sel:
+                self.set_page_selection([f.index], emit=True)
+            self._sel_anchor = f.index
+        self._pg_press = (f.index, sp)
+        self._pg_drag = False
+
+    def _page_move(self, sp: QPointF) -> None:
+        pno, start = self._pg_press
+        if not self._pg_drag:
+            d = self.mapFromScene(sp) - self.mapFromScene(start)
+            if abs(d.x()) + abs(d.y()) < DRAG_PX * 2 or pno not in self.page_sel:
+                return
+            self._pg_drag = True
+            self.viewport().setCursor(Qt.ClosedHandCursor)
+        t = self._drop_target(sp)
+        if t is None:
+            return
+        self._drop_at, a, b = t
+        if self._drop_line is None:
+            self._drop_line = QGraphicsLineItem()
+            self._drop_line.setPen(QPen(QColor(220, 38, 38), 4))
+            self._drop_line.setZValue(30)
+            self._scene.addItem(self._drop_line)
+        self._drop_line.setLine(a.x(), a.y(), b.x(), b.y())
+        # tự cuộn khi kéo sát mép khung nhìn
+        vp = self.mapFromScene(sp)
+        if vp.y() < 30:
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - 20)
+        elif vp.y() > self.viewport().height() - 30:
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() + 20)
+
+    def _page_release(self) -> None:
+        drag, at = self._pg_drag, self._drop_at
+        self._pg_press = None
+        self._pg_drag = False
+        self._drop_at = None
+        if self._drop_line is not None and self._drop_line.scene() is self._scene:
+            self._scene.removeItem(self._drop_line)
+        self._drop_line = None
+        self.viewport().setCursor(Qt.ArrowCursor)
+        if drag and at is not None and self.page_sel:
+            self.pagesMoveRequested.emit(list(self.page_sel), at)
 
     def _edit_text_press(self, e, sp: QPointF) -> None:
         if self.inline is not None and self.inline.editing and self.inline.contains(sp):
@@ -587,6 +813,8 @@ class PdfView(QGraphicsView):
         if self.tool == Tool.HAND or e.button() != Qt.LeftButton:
             return super().mousePressEvent(e)
         sp = self.mapToScene(e.position().toPoint())
+        if self.tool == Tool.PAGE:
+            return self._page_press(e, sp)
         if self.tool in TEXT_TOOLS:
             return self._edit_text_press(e, sp)
         if self.inline is not None and self.inline.editing:    # công cụ Thêm chữ đang gõ
@@ -623,6 +851,8 @@ class PdfView(QGraphicsView):
         sp = self.mapToScene(e.position().toPoint())
         if self._to_scene:
             return super().mouseMoveEvent(e)
+        if self._pg_press is not None:
+            return self._page_move(sp)
         if self._txt_press is not None:
             pno, start = self._txt_press
             if not self._txt_drag:
@@ -650,6 +880,8 @@ class PdfView(QGraphicsView):
         if self._to_scene:
             self._to_scene = False
             return super().mouseReleaseEvent(e)
+        if self._pg_press is not None:
+            return self._page_release()
         if self._txt_press is not None:
             pno, start = self._txt_press
             self._txt_press = None
@@ -710,11 +942,12 @@ class PdfView(QGraphicsView):
         # Đang gõ trong khung soạn: giữ các phím tắt định dạng (Ctrl+B/I/U, Ctrl+L/E/R/J,
         # Ctrl+=…) cho khung soạn thay vì lệnh của cửa sổ (xoay trang, đổi công cụ…)
         from PySide6.QtCore import QEvent
-        if e.type() == QEvent.ShortcutOverride and self.inline is not None \
-                and self.inline.editing and e.modifiers() & Qt.ControlModifier \
-                and e.key() in self._EDIT_KEYS:
-            e.accept()
-            return True
+        if e.type() == QEvent.ShortcutOverride and self.inline is not None and self.inline.editing:
+            mod = e.modifiers()
+            plain = not (mod & (Qt.ControlModifier | Qt.AltModifier)) and e.text()
+            if plain or (mod & Qt.ControlModifier and e.key() in self._EDIT_KEYS):
+                e.accept()          # gõ chữ (kể cả H, V, P…) không kích hoạt phím tắt công cụ
+                return True
         return super().event(e)
 
     def contextMenuEvent(self, e) -> None:
@@ -733,6 +966,13 @@ class PdfView(QGraphicsView):
                 return
             if self.inline.editing:
                 return super().keyPressEvent(e)    # gõ chữ vào ô đang sửa
+        if self.tool == Tool.PAGE:
+            if e.key() == Qt.Key_A and e.modifiers() & Qt.ControlModifier:
+                self.set_page_selection(list(range(len(self._frames))), emit=True)
+                return
+            if e.key() == Qt.Key_Escape and self.page_sel:
+                self.set_page_selection([], emit=True)
+                return
         if e.key() in (Qt.Key_Return, Qt.Key_Enter) and self.tool == Tool.INK:
             self.finish_ink()
         elif e.key() == Qt.Key_Escape:
